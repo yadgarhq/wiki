@@ -30,6 +30,14 @@
 // Each test target compiles its own copy of this module and uses a subset of it.
 #![allow(dead_code)]
 
+/// The fake `wiki-db` and the rig that wires the real handlers to it and
+/// to the D51 `TagStub`.
+pub mod fake_db;
+/// A scripted `TagService`: delays, names, alias expansions, faults.
+pub mod fake_tag;
+/// Request builders every W5 test target shares.
+pub mod req;
+
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -68,13 +76,15 @@ exec "$2""#;
 /// deployment, with loopback addresses.
 ///
 /// Port 0 on both listeners, because the cases in a target run in parallel.
-/// `WIKI_DB_HOST` is an address rather than a name, so no case depends on DNS:
+/// `WIKI_DB_HOST` and `TAG_HOST` are addresses rather than names, so no case depends on DNS:
 /// the dial is lazy (ADR-0532), so nothing needs to answer on it. Both
 /// `*_TLS_ENABLED` are stated as `"0"` rather than left absent.
 pub fn cleartext_env() -> Vec<(&'static str, &'static str)> {
     vec![
         ("WIKI_DB_HOST", "127.0.0.1"),
         ("WIKI_DB_PORT", "50051"),
+        ("TAG_HOST", "127.0.0.1"),
+        ("TAG_PORT", "50053"),
         ("LISTEN", "127.0.0.1:0"),
         ("METRICS_LISTEN", "127.0.0.1:0"),
         ("LISTEN_TLS_ENABLED", "0"),
@@ -83,6 +93,11 @@ pub fn cleartext_env() -> Vec<(&'static str, &'static str)> {
         ("LISTEN_TLS_CLIENT_AUTH", "off"),
         ("WIKI_DB_TLS_ENABLED", "0"),
         ("WIKI_DB_REQUEST_TIMEOUT_SECONDS", "14"),
+        ("TAG_TLS_ENABLED", "0"),
+        ("TAG_REQUEST_TIMEOUT_SECONDS", "15"),
+        // W5: the secret scan's own deadline, required with no compiled-in
+        // default, at the `secretScan.deadlineMs` `chart/values.yaml` ships.
+        ("WIKI_SECRET_SCAN_DEADLINE_MS", "1000"),
         // THE LISTENER'S PROTOCOL LIMITS (ADR-1006): required, no compiled-in
         // default, at the `server.limits` defaults `chart/values.yaml` ships.
         // Without them every case here would be a refused boot.

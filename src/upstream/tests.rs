@@ -544,7 +544,7 @@ fn assert_names_var_and_chart_key(error: &RequestTimeoutError) {
 
 #[test]
 fn an_unset_request_timeout_refuses_and_names_the_variable() {
-    let error = request_timeout_from_lookup(lookup(&[])).unwrap_err();
+    let error = WIKI_DB_TIMEOUT.from_lookup(lookup(&[])).unwrap_err();
     assert!(
         matches!(error, RequestTimeoutError::Unset { .. }),
         "{error:?}"
@@ -554,7 +554,8 @@ fn an_unset_request_timeout_refuses_and_names_the_variable() {
 
 #[test]
 fn a_zero_request_timeout_refuses_and_names_the_variable() {
-    let error = request_timeout_from_lookup(lookup(&[("WIKI_DB_REQUEST_TIMEOUT_SECONDS", "0")]))
+    let error = WIKI_DB_TIMEOUT
+        .from_lookup(lookup(&[("WIKI_DB_REQUEST_TIMEOUT_SECONDS", "0")]))
         .unwrap_err();
     assert!(
         matches!(error, RequestTimeoutError::OutOfRange { .. }),
@@ -565,7 +566,8 @@ fn a_zero_request_timeout_refuses_and_names_the_variable() {
 
 #[test]
 fn a_request_timeout_one_second_under_the_floor_refuses() {
-    let error = request_timeout_from_lookup(lookup(&[("WIKI_DB_REQUEST_TIMEOUT_SECONDS", "13")]))
+    let error = WIKI_DB_TIMEOUT
+        .from_lookup(lookup(&[("WIKI_DB_REQUEST_TIMEOUT_SECONDS", "13")]))
         .unwrap_err();
     assert!(
         matches!(error, RequestTimeoutError::OutOfRange { .. }),
@@ -576,7 +578,8 @@ fn a_request_timeout_one_second_under_the_floor_refuses() {
 
 #[test]
 fn a_request_timeout_one_second_over_the_ceiling_refuses() {
-    let error = request_timeout_from_lookup(lookup(&[("WIKI_DB_REQUEST_TIMEOUT_SECONDS", "60")]))
+    let error = WIKI_DB_TIMEOUT
+        .from_lookup(lookup(&[("WIKI_DB_REQUEST_TIMEOUT_SECONDS", "60")]))
         .unwrap_err();
     assert!(
         matches!(error, RequestTimeoutError::OutOfRange { .. }),
@@ -587,7 +590,8 @@ fn a_request_timeout_one_second_over_the_ceiling_refuses() {
 
 #[test]
 fn a_request_timeout_that_is_not_whole_seconds_refuses() {
-    let error = request_timeout_from_lookup(lookup(&[("WIKI_DB_REQUEST_TIMEOUT_SECONDS", "30s")]))
+    let error = WIKI_DB_TIMEOUT
+        .from_lookup(lookup(&[("WIKI_DB_REQUEST_TIMEOUT_SECONDS", "30s")]))
         .unwrap_err();
     assert!(
         matches!(error, RequestTimeoutError::NotSeconds { .. }),
@@ -601,9 +605,51 @@ fn a_request_timeout_that_is_not_whole_seconds_refuses() {
 #[test]
 fn the_inclusive_bounds_and_the_chart_default_are_accepted_as_stated() {
     for seconds in ["14", "30", "59"] {
-        let got =
-            request_timeout_from_lookup(lookup(&[("WIKI_DB_REQUEST_TIMEOUT_SECONDS", seconds)]))
-                .unwrap_or_else(|e| panic!("{seconds} must be accepted: {e}"));
+        let got = WIKI_DB_TIMEOUT
+            .from_lookup(lookup(&[("WIKI_DB_REQUEST_TIMEOUT_SECONDS", seconds)]))
+            .unwrap_or_else(|e| panic!("{seconds} must be accepted: {e}"));
         assert_eq!(got, Duration::from_secs(seconds.parse().unwrap()));
     }
+}
+
+/// M5: `TAG_REQUEST_TIMEOUT_SECONDS=13` refuses (dial's floor is 14), naming
+/// the variable and `tag.requestTimeoutSeconds`; 15, the chart default, is
+/// read as stated.
+#[test]
+fn the_tag_ceiling_refuses_thirteen_and_reads_fifteen() {
+    let error = TAG_TIMEOUT
+        .from_lookup(lookup(&[("TAG_REQUEST_TIMEOUT_SECONDS", "13")]))
+        .unwrap_err();
+    assert!(
+        matches!(error, RequestTimeoutError::OutOfRange { .. }),
+        "{error:?}"
+    );
+    let message = error.to_string();
+    assert!(message.contains("TAG_REQUEST_TIMEOUT_SECONDS"), "{message}");
+    assert!(message.contains("tag.requestTimeoutSeconds"), "{message}");
+    assert_eq!(
+        TAG_TIMEOUT
+            .from_lookup(lookup(&[("TAG_REQUEST_TIMEOUT_SECONDS", "15")]))
+            .unwrap(),
+        Duration::from_secs(15)
+    );
+}
+
+/// The two upstreams read their transport from their own prefixes: a `TAG_*`
+/// setting never configures the `WIKI_DB` hop.
+#[test]
+fn the_tag_prefix_reads_only_its_own_variables() {
+    let vars = [
+        ("TAG_TLS_ENABLED", "1"),
+        ("TAG_TLS_CA_FILE", SENTINEL_CA),
+        ("WIKI_DB_TLS_ENABLED", "0"),
+    ];
+    let tag = UpstreamTls::from_lookup(TAG, lookup(&vars))
+        .unwrap()
+        .expect("TAG_TLS_ENABLED is 1");
+    assert_eq!(tag.ca_file(), Path::new(SENTINEL_CA));
+    assert_eq!(
+        UpstreamTls::from_lookup(WIKI_DB, lookup(&vars)).unwrap(),
+        None
+    );
 }

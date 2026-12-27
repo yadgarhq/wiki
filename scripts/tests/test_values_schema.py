@@ -109,8 +109,8 @@ OPEN_VALUES_PATHS = ("resources", "rollingUpdate")
 # (ADR-0847), because a schema `type: string` or `enum` would pre-empt the
 # named refusal a bare `off` needs — YAML reads it as `false` (coordinator
 # convention item 1). BOOLEAN_SWITCHES is the typed subset.
-REQUIRED_NO_DEFAULT = ("tls.enabled", "wikiDb.tls.enabled", "tls.clientAuth")
-BOOLEAN_SWITCHES = ("tls.enabled", "wikiDb.tls.enabled")
+REQUIRED_NO_DEFAULT = ("tls.enabled", "wikiDb.tls.enabled", "tag.tls.enabled", "tls.clientAuth")
+BOOLEAN_SWITCHES = ("tls.enabled", "wikiDb.tls.enabled", "tag.tls.enabled")
 
 # THE TYPED, BOUNDED, REQUIRED LEAVES THAT DO SHIP A DEFAULT. Each is
 # `type: integer` with a `minimum` and `maximum`, and its parent lists it under
@@ -127,6 +127,12 @@ BOOLEAN_SWITCHES = ("tls.enabled", "wikiDb.tls.enabled")
 # pinned crate.
 REQUIRED_BOUNDED_INTEGER = {
     "wikiDb.requestTimeoutSeconds": (14, 59),
+    # W5: the tag hop's ceiling, the same shape and the same range (W5,
+    # "Request bounds"). Default 15, above tag's own 14 s hop to tag-db.
+    "tag.requestTimeoutSeconds": (14, 59),
+    # W5: the secret scan's own deadline in milliseconds, up to dial's longest
+    # request ceiling (59 s). Default 1000 (plans/the-secret-scan-crate.md).
+    "secretScan.deadlineMs": (1, 59000),
     "server.limits.maxConcurrentStreams": (1, 10000),
     "server.limits.keepaliveIntervalSeconds": (1, 3600),
     "server.limits.keepaliveTimeoutSeconds": (1, 600),
@@ -563,7 +569,7 @@ def without_ci_values(*arguments: str) -> subprocess.CompletedProcess[str]:
 
 
 def test_client_auth_absent_is_refused_by_the_schema_naming_the_key(tmp_path):
-    body = {"tls": {"enabled": True}, "wikiDb": {"tls": {"enabled": True}}}
+    body = {"tls": {"enabled": True}, "wikiDb": {"tls": {"enabled": True}}, "tag": {"tls": {"enabled": True}}}
     result = without_ci_values("-f", values_file(tmp_path, "ca-absent", body))
     assert result.returncode != 0, result.stdout
     assert SCHEMA_REFUSAL_WRAPPER in result.stderr, result.stderr
@@ -580,7 +586,7 @@ def test_client_auth_absent_is_refused_by_the_render_check_where_no_schema_runs(
     schema = json.loads((copy / "values.schema.json").read_text())
     schema["properties"]["tls"]["required"] = ["enabled"]
     (copy / "values.schema.json").write_text(json.dumps(schema))
-    body = {"tls": {"enabled": True}, "wikiDb": {"tls": {"enabled": True}}}
+    body = {"tls": {"enabled": True}, "wikiDb": {"tls": {"enabled": True}}, "tag": {"tls": {"enabled": True}}}
     result = helm("template", "x", str(copy), "-f", values_file(tmp_path, "ca-absent-k1", body))
     assert result.returncode != 0, result.stdout
     assert "`tls.clientAuth` is absent" in result.stderr
@@ -789,6 +795,7 @@ def test_dropping_tls_required_degrades_the_bare_lint_message(tmp_path):
     schema = json.loads((copy / "values.schema.json").read_text())
     schema["properties"]["tls"]["required"] = []
     schema["properties"]["wikiDb"]["properties"]["tls"]["required"] = []
+    schema["properties"]["tag"]["properties"]["tls"]["required"] = []
     (copy / "values.schema.json").write_text(json.dumps(schema))
 
     result = subprocess.run(
@@ -882,9 +889,10 @@ def test_the_default_render_is_unchanged(tmp_path):
         for document in yaml.safe_load_all(result.stdout)
         if isinstance(document, dict) and document.get("apiVersion")
     ]
-    assert len(objects) == 4
+    assert len(objects) == 5
     assert sorted(document["kind"] for document in objects) == [
         "Deployment",
+        "NetworkPolicy",
         "PodDisruptionBudget",
         "Service",
         "ServiceAccount",

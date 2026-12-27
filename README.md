@@ -1,115 +1,39 @@
 # wiki
 
-**This is `yadgarhq/module-template`, a GitHub template repository.** It holds
-the wiki of a stateless **logic module**: boot, required knobs, serving TLS,
-the drain on SIGTERM, the certificate rotation watch, the lazy dial to its
-`-db` twin, and a chart that renders. It holds no domain code and serves no
-RPC. Its twin, the wiki of a `-db`, is
-[`yadgarhq/module-template-db`](https://github.com/yadgarhq/module-template-db).
-It is copied from `yadgarhq/task`, with task's domain code removed (ADR-1617).
+The wiki module's logic service. It serves `yadgar.wikiapi.v1.WikiService`
+over its `-db` twin, [`yadgarhq/wiki-db`](https://github.com/yadgarhq/wiki-db),
+and over [`yadgarhq/tag`](https://github.com/yadgarhq/tag). It holds no store
+(D4). The plan is `plans/the-wiki-module.md` in
+[`yadgarhq/docs`](https://github.com/yadgarhq/docs), stage W5.
 
-Decisions in [`yadgarhq/docs`](https://github.com/yadgarhq/docs): D4 (the twin
-split), D23 (client-side balancing), D70 (how the protos get here).
+What `wiki` adds in front of `wiki-db`:
 
-## Create a module from this template
+- **The request-only refusals.** An empty key, a key over 255 characters, a
+  field over its bound, a bad mask and a bad patch shape are refused
+  `INVALID_ARGUMENT` before any upstream call.
+- **The secret scan (ADR-1672, ADR-1702 QQ6).** The shared
+  [`yadgar-secret-scan`](https://github.com/yadgarhq/secret-scan) crate scans
+  every text field a write stores, tags included, before any upstream call
+  that can write. A patch is scanned twice: its `new`, and its result after
+  the read. A flag is `INVALID_ARGUMENT` `SECRET_DETECTED:`. A scan that
+  cannot finish is `RESOURCE_EXHAUSTED` `SECRET_SCAN_INCOMPLETE:`.
+- **Tags by id (D51, ADR-1796).** A write resolves its names through `tag`
+  with key `wiki:<key>` and stores the ids. A read names the ids with one
+  `BatchGetTags` and fails open (ADR-1800). A find expands its names with
+  one `ExpandTags` and fails closed (ADR-1799).
+- **The literal patch (ADR-1669)** and the keyed replay through
+  `LookupWrite` (ADR-1051), in task's `EditTask` order. A store refusal
+  carries `VERSION_MISMATCH:` only when `wiki`'s own read saw another
+  version (ADR-1042 rule 10).
+- **The large-page warning (ADR-1679).** Content over 65,536 bytes is
+  written, and the response carries one `LARGE_PAGE:` warning.
 
-The estate's modules come in twins (D4). A logic module comes from
-[`yadgarhq/module-template`](https://github.com/yadgarhq/module-template), and
-its `-db` comes from
-[`yadgarhq/module-template-db`](https://github.com/yadgarhq/module-template-db)
-(ADR-1617). A logic module with no store (for example `llm`) uses only the
-first template.
+No log line carries user text (#1247): logs carry codes, counts and classes.
 
-### 1. Create the repositories
-
-```bash
-gh repo create yadgarhq/<module>    --public --template yadgarhq/module-template
-gh repo create yadgarhq/<module>-db --public --template yadgarhq/module-template-db
-```
-
-Clone each one into `/tmp`, then install its hooks before the first edit:
-
-```bash
-git clone git@github.com:yadgarhq/<module>.git /tmp/<module> && cd /tmp/<module>
-pre-commit install --install-hooks
-```
-
-### 2. Rename the wiki token
-
-The word `wiki` is the placeholder for the module name. It occurs in
-five spellings. Set each spelling of the new name, then run the block in the
-repository root. The block applies the replacements in this order, because
-`wiki` is part of every other spelling.
-
-| token    | meaning                                        | example for `agent-prompt` |
-| -------- | ---------------------------------------------- | -------------------------- |
-| `wikiDb` | the chart key of the `-db` twin (camel case)   | `agentPromptDb`            |
-| `WikiDb` | a Rust type or proto service name (Pascal)     | `AgentPromptDb`            |
-| `WIKI`   | an environment variable prefix                 | `AGENT_PROMPT`             |
-| `wiki_`  | a Rust identifier, crate path or database name | `agent_prompt_`            |
-| `wiki`   | the module, crate, chart and Service name      | `agent-prompt`             |
-
-```bash
-kebab=agent-prompt snake=agent_prompt upper=AGENT_PROMPT camel=agentPrompt pascal=AgentPrompt
-git ls-files -z | xargs -0 sed -i \
-  -e "s/wikiDb/${camel}Db/g" -e "s/WikiDb/${pascal}Db/g" \
-  -e "s/WIKI/${upper}/g" \
-  -e "s/wiki_/${snake}_/g" -e "s/_wiki/_${snake}/g" \
-  -e "s/wiki/${kebab}/g"
-git ls-files | grep -ci wiki   # expect 0 file names
-git grep -ci wiki               # expect no output
-```
-
-Then make the tree green again:
-
-```bash
-cargo fmt
-cargo build          # rewrites the package name in Cargo.lock
-cargo test --all-features   # a -db needs YADGAR_TEST_DSN (see "Local development")
-pre-commit run --all-files || pre-commit run --all-files   # prettier re-aligns tables
-```
-
-### 3. Make it the module's own
-
-- Replace this section and the title of this README with the module's purpose.
-- Set the `description` in `Cargo.toml` and `chart/Chart.yaml`.
-- Add the module's proto. Add its package to `PROTO_PATHS` and run
-  `make proto`, then copy `build.rs` and the `pb` module in `src/lib.rs` from
-  `yadgarhq/task` (or `task-db`). Keep `PROTO_VERSION`: the shared CI installs
-  `protoc` only when it exists, and `yadgar-telemetry` needs `protoc` to build.
-- Add the service. The places are marked `THE MODULE'S SERVICES GO HERE`
-  (`src/boot.rs` in a logic module, `src/main.rs` in a `-db`). In a `-db`,
-  add the first migration in `src/schema.rs`.
-
-### 4. Commit, then protect the repository
-
-An empty repository has no base for a pull request. So the first commit goes
-straight to `main`, signed and through the hooks (never `--no-verify`), before
-the rulesets exist. Every later change goes through a pull request.
-
-After the first push:
-
-- **Settings.** Squash merge only, title `PR_TITLE`, message `PR_BODY`, and
-  delete the branch on merge, as `yadgarhq/task` has them.
-- **Rulesets.** Copy `main` and `release-tags` from `yadgarhq/task` (they are
-  the same in every module repository, ADR-0996). `main` requires the check
-  `ci / passed`, which is the name of the `ci` job in `.github/workflows/ci.yaml`.
-- **Topics.** `yadgar-class-service` sets the hook class and opts the
-  repository in to releases: the next merge to `main` cuts `v0.1.0` and
-  publishes the image and chart. Set it when the module is ready to release.
-  `yadgar-deployable` wires the module into the estate; set it with the chart
-  and argocd wiring.
-- **Wiring.** Pin the chart in the parent chart `yadgarhq/chart`, add the
-  module to `yadgarhq/argocd`, and classify the new chart knobs (ADR-0705).
-- **Confirmation.** A new module needs the ADR-0574 confirmation first.
-
-### Keeping this template current
-
-The template repositories carry no class topic, so they never release. A
-consequence is that the actions fan-out and the sweep do not move their
-`yadgarhq/actions` hook rev; a person moves it in a pull request. ADR-1617's
-revisit trigger is a module that fails CI on creation because the template
-drifted.
+It was created from
+[`yadgarhq/module-template`](https://github.com/yadgarhq/module-template)
+(ADR-1617), and its boot, TLS, drain and rotation code is
+[`yadgarhq/memory`](https://github.com/yadgarhq/memory)'s.
 
 ## It holds no store, and that absence is the design
 
@@ -280,7 +204,7 @@ could be deleted and every test still passed. `main.rs` calls `watch_set` now an
 
 ## Installing
 
-Install task from the published OCI chart: `helm install task oci://ghcr.io/yadgarhq/charts/task --version <version>`. The release pins that chart to the image digest.
+Install wiki from the published OCI chart: `helm install wiki oci://ghcr.io/yadgarhq/charts/wiki --version <version>`. The release pins that chart to the image digest.
 
 A checkout of `chart/` renders `image.tag: latest`, a moving tag. Use a checkout for development only.
 
@@ -298,6 +222,11 @@ cargo test     # the rules; they need no engine and no -db
 | variable                                                 | required? — and what the chart renders                               |                                                                                                                                                                                                                                                                                                   |
 | -------------------------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `WIKI_DB_HOST` / `WIKI_DB_PORT`                          | required — from `wikiDb.host` / `wikiDb.port`                        | the twin's headless Service                                                                                                                                                                                                                                                                       |
+| `WIKI_DB_REQUEST_TIMEOUT_SECONDS`                        | required, no default — from `wikiDb.requestTimeoutSeconds` (14)      | the ceiling of one call to `wiki-db`, seconds; 14..=59 (ADR-1019)                                                                                                                                                                                                                                 |
+| `TAG_HOST` / `TAG_PORT`                                  | required — from `tag.host` / `tag.port`                              | `tag`'s headless Service (D51)                                                                                                                                                                                                                                                                    |
+| `TAG_REQUEST_TIMEOUT_SECONDS`                            | required, no default — from `tag.requestTimeoutSeconds` (15)         | the ceiling of one call to `tag`, seconds; 14..=59 (ADR-1019)                                                                                                                                                                                                                                     |
+| `TAG_TLS_*`                                              | `TAG_TLS_ENABLED` required — from `tag.tls`                          | the dial to `tag`, the same shape as `WIKI_DB_TLS_*`                                                                                                                                                                                                                                              |
+| `WIKI_SECRET_SCAN_DEADLINE_MS`                           | required, no default — from `secretScan.deadlineMs` (1000)           | the secret scan's own deadline, milliseconds; 1..=59000. A blocking scan waits at most this long for one of 4 permits                                                                                                                                                                             |
 | `LISTEN`                                                 | required — `0.0.0.0:50052`, matching the chart's `containerPort`     | the gRPC address this service binds                                                                                                                                                                                                                                                               |
 | `METRICS_LISTEN`                                         | required — `0.0.0.0:9090`                                            | the Prometheus endpoint (D67)                                                                                                                                                                                                                                                                     |
 | `LISTEN_MAX_CONCURRENT_STREAMS`                          | required, no default — from `server.limits.maxConcurrentStreams`     | HTTP/2 streams per connection (ADR-1006); 1..=10000                                                                                                                                                                                                                                               |

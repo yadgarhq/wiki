@@ -38,8 +38,8 @@ wikiDb:
   #
   # THE TIMEOUT CHAIN SHRINKS INWARD (ADR-1006): each hop's timeout sits
   # strictly below its caller's, so the innermost component reports the real
-  # fault. 14 is below the gateway's 16 for its hop to wiki, and above wiki-db's
-  # pool acquire timeout (12s under ADR-1006): a request waiting on a pool slot
+  # fault. 14 is below the gateway's 16 for its hop to wiki (W6), and above
+  # wiki-db's pool acquire timeout (12s under ADR-1006): a request waiting on a pool slot
   # must be allowed to wait as long as the pool does. 14 is also dial's floor,
   # so this default cannot go lower. Neither neighbour's value is visible from
   # this chart; the cross-chart check belongs to the parent chart
@@ -167,6 +167,62 @@ wikiDb:
     # without it. Both keys are selected by name, so nothing else in the Secret
     # travels with them.
     clientKeySecretKey: tls.key
+
+# THE TAG SERVICE (D51). wiki resolves every tagged write through
+# `TagService.ResolveTags`, maps the stored tag ids of every read to names
+# with one `BatchGetTags` (ADR-1800), and expands a find's tag names with one
+# `ExpandTags` (ADR-1799). `tag` serves a HEADLESS Service on
+# 50052 (D23), so `yadgar_dial` balances over every ready pod the name
+# resolves to.
+#
+# `tag` ADMITS `wiki` IN ITS OWN `networkPolicy.clients` (P8); this chart
+# ships no egress rule (module egress policies are declined).
+tag:
+  host: tag
+  port: 50052
+
+  # HOW LONG ONE REQUEST TO tag MAY WAIT, in whole seconds (ADR-0925 Q-C1,
+  # ADR-1019). The binary has NO compiled-in default (ADR-0569); this explicit
+  # default is the only place 15 lives, and `chart/values.schema.json` makes
+  # the key `required`, bounded 14..=59: dial's own range (W5).
+  #
+  # 15, NOT 14 (plans/the-wiki-module.md, "Request bounds"): this hop must
+  # sit above tag's own hop to tag-db (`tagDb.requestTimeoutSeconds`, 14), so
+  # the innermost component reports the real fault (ADR-1006). It is a
+  # CEILING: each tag call takes the lesser of this and what the caller's own
+  # `grpc-timeout` has left (ADR-1019), so a write's tag call and its wiki-db
+  # call together never outlast the gateway's deadline.
+  requestTimeoutSeconds: 15
+
+  # The TRANSPORT to tag, the same shape as `wikiDb.tls` above and read the
+  # same way: `enabled` ships no default (ADR-0845), the CA is a Secret and a
+  # key (D80), `domain` is empty unless tag's certificate names something
+  # other than `tag.host`, and the client identity is its own lever.
+  tls:
+    # The Secret holding the authority that signed tag's serving certificate.
+    caSecret: tag-tls
+    caSecretKey: ca.crt
+    domain: ""
+    # WHO THIS SERVICE SAYS IT IS WHEN IT DIALS tag (ADR-0516). Empty: turning
+    # `enabled` on encrypts the hop and presents no identity.
+    clientCertSecret: ""
+    clientCertSecretKey: tls.crt
+    clientKeySecretKey: tls.key
+
+# THE SECRET SCAN ON EVERY WRITE (W5; plans/the-secret-scan-crate.md). The
+# scan's own time budget, in whole milliseconds, rendered as
+# `WIKI_SECRET_SCAN_DEADLINE_MS`. The binary has NO compiled-in default
+# (ADR-0569); this explicit default is the only place 1000 lives, and
+# `chart/values.schema.json` makes the key `required`.
+#
+# BOUNDED 1..=59000: from 59 s up no caller is still waiting (dial's longest
+# request ceiling, `yadgar_dial::max_request_timeout`). A scan that passes this
+# budget REFUSES the write with `RESOURCE_EXHAUSTED` and
+# `SECRET_SCAN_INCOMPLETE`: it never stores text it did not scan. The crate's
+# measured median for 16 KiB is far below 1 ms, so 1000 cuts only pathological
+# input. A scan cut by the caller's own deadline answers `DEADLINE_EXCEEDED`.
+secretScan:
+  deadlineMs: 1000
 
 # The TRANSPORT THIS SERVICE SERVES, which is the other half of `wikiDb.tls`
 # above: that one encrypts the hop this pod DIALS, this one encrypts the hop the
@@ -388,7 +444,15 @@ topologySpread:
   topologyKey: kubernetes.io/hostname
   whenUnsatisfiable: ScheduleAnyway
 
+# THE WORKLOADS THAT MAY REACH `wiki`'s 50052, ON BY DEFAULT (yaadgaar 1181).
+# Any pod in the namespace could otherwise send `wiki` a request up to the
+# gRPC decoding cap (`service::MAX_DECODING_MESSAGE_BYTES`, 4 MiB), where the
+# gateway caps an HTTP body at 1 MiB. `wiki` trusts the caller's Scope, which
+# only the gateway attests, so the gateway is the one client today. Each name is
+# an `app` label in this namespace. `write` (the queue plan's sink, QU11) and
+# recall (W10) join this list when they dial `wiki`. A caller missing here times out. Set `enabled: false`
+# to render no policy.
 networkPolicy:
-  enabled: false
+  enabled: true
   clients: [gateway]
   scrapeFrom: {}

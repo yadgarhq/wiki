@@ -278,7 +278,7 @@ fn a_verifying_listener_watches_its_client_ca_and_off_does_not() {
     for mode in ["optional", "required"] {
         let listener = listener_with(&mount, mode, Some("ca.pem"));
         assert_eq!(
-            rotate::watch_set(Some(&listener), None, &config).watched(),
+            rotate::watch_set(Some(&listener), None, None, &config).watched(),
             vec![
                 mount.path("tls.pem").as_path(),
                 mount.path("tls-key.pem").as_path(),
@@ -291,7 +291,7 @@ fn a_verifying_listener_watches_its_client_ca_and_off_does_not() {
 
     let off = listener_with(&mount, "off", Some("ca.pem"));
     assert_eq!(
-        rotate::watch_set(Some(&off), None, &config).watched(),
+        rotate::watch_set(Some(&off), None, None, &config).watched(),
         vec![
             mount.path("tls.pem").as_path(),
             mount.path("tls-key.pem").as_path(),
@@ -302,23 +302,23 @@ fn a_verifying_listener_watches_its_client_ca_and_off_does_not() {
 }
 
 /// How `wiki-db` is verified, and who this service says it is on that hop.
-fn upstream_tls(mount: &Mount) -> UpstreamTls {
+fn upstream_tls(prefix: &'static str, mount: &Mount) -> UpstreamTls {
     let vars = [
-        ("WIKI_DB_TLS_ENABLED".to_string(), "1".to_string()),
+        (format!("{prefix}_TLS_ENABLED"), "1".to_string()),
         (
-            "WIKI_DB_TLS_CA_FILE".to_string(),
+            format!("{prefix}_TLS_CA_FILE"),
             mount.path("ca.pem").display().to_string(),
         ),
         (
-            "WIKI_DB_TLS_CLIENT_CERT_FILE".to_string(),
+            format!("{prefix}_TLS_CLIENT_CERT_FILE"),
             mount.path("client.pem").display().to_string(),
         ),
         (
-            "WIKI_DB_TLS_CLIENT_KEY_FILE".to_string(),
+            format!("{prefix}_TLS_CLIENT_KEY_FILE"),
             mount.path("client-key.pem").display().to_string(),
         ),
     ];
-    UpstreamTls::from_lookup(upstream::WIKI_DB, move |k| {
+    UpstreamTls::from_lookup(prefix, move |k| {
         vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone())
     })
     .expect("a complete configuration")
@@ -337,12 +337,14 @@ fn upstream_tls(mount: &Mount) -> UpstreamTls {
 #[test]
 fn the_watch_set_holds_every_file_this_deployment_configured() {
     let mount = Mount::new(&generation("wiki"));
+    let tag_mount = Mount::new(&generation("tag"));
     let config = configuration("tlsRotation:\n  pollSeconds: 17\n  splayMaxSeconds: 941\n");
 
     assert_eq!(
         rotate::watch_set(
             Some(&listener_tls(&mount)),
-            Some(&upstream_tls(&mount)),
+            Some(&upstream_tls(upstream::WIKI_DB, &mount)),
+            Some(&upstream_tls(upstream::TAG, &tag_mount)),
             &config
         )
         .watched(),
@@ -352,12 +354,15 @@ fn the_watch_set_holds_every_file_this_deployment_configured() {
             mount.path("ca.pem").as_path(),
             mount.path("client.pem").as_path(),
             mount.path("client-key.pem").as_path(),
+            tag_mount.path("ca.pem").as_path(),
+            tag_mount.path("client.pem").as_path(),
+            tag_mount.path("client-key.pem").as_path(),
             config.path(),
         ],
-        "a fully configured `wiki` reads six files at boot: the listener's leaf and its \
-         key, the bundle `wiki-db` is verified against, the client identity presented on \
-         that hop (ADR-0516), and the mounted configuration document every service now \
-         watches (step 2a)"
+        "a fully configured `wiki` reads nine files at boot: the listener's leaf and its \
+         key, the bundle each upstream (`wiki-db`, `tag`) is verified against, the client \
+         identity presented on each hop (ADR-0516), and the mounted configuration document \
+         every service now watches (step 2a)"
     );
 }
 
@@ -373,7 +378,8 @@ fn each_certificate_is_reported_as_the_one_it_is() {
     let config = configuration("tlsRotation:\n  pollSeconds: 17\n  splayMaxSeconds: 941\n");
     let inputs = rotate::watch_set(
         Some(&listener_tls(&mount)),
-        Some(&upstream_tls(&mount)),
+        Some(&upstream_tls(upstream::WIKI_DB, &mount)),
+        None,
         &config,
     );
 
@@ -400,14 +406,14 @@ fn each_configured_half_contributes_on_its_own() {
     let config = configuration("tlsRotation:\n  pollSeconds: 17\n  splayMaxSeconds: 941\n");
 
     assert_eq!(
-        rotate::watch_set(None, None, &config).watched(),
+        rotate::watch_set(None, None, None, &config).watched(),
         vec![config.path()],
         "with neither TLS setting configured, the mounted configuration document is the \
          only thing watched — it is unconditional, unlike the TLS material either side of it"
     );
 
     assert_eq!(
-        rotate::watch_set(Some(&listener_tls(&mount)), None, &config).watched(),
+        rotate::watch_set(Some(&listener_tls(&mount)), None, None, &config).watched(),
         vec![
             mount.path("tls.pem").as_path(),
             mount.path("tls-key.pem").as_path(),
@@ -432,14 +438,20 @@ fn each_configured_half_contributes_on_its_own() {
     .expect("a complete configuration")
     .expect("the flag is set");
     assert_eq!(
-        rotate::watch_set(None, Some(&server_only), &config).watched(),
+        rotate::watch_set(None, Some(&server_only), None, &config).watched(),
         vec![mount.path("ca.pem").as_path(), config.path()],
         "an encrypted hop with no identity watches the bundle, the mounted document, and \
          nothing else"
     );
 
     assert_eq!(
-        rotate::watch_set(None, Some(&upstream_tls(&mount)), &config).watched(),
+        rotate::watch_set(
+            None,
+            Some(&upstream_tls(upstream::WIKI_DB, &mount)),
+            None,
+            &config
+        )
+        .watched(),
         vec![
             mount.path("ca.pem").as_path(),
             mount.path("client.pem").as_path(),
@@ -448,6 +460,25 @@ fn each_configured_half_contributes_on_its_own() {
         ],
         "the client certificate and its key both join the set, and the mounted document \
          after them"
+    );
+
+    // THE TAG HOP ON ITS OWN: its bundle and its identity join the set in the
+    // tag slot, so deleting `&tag` from `watch_set` turns this red.
+    assert_eq!(
+        rotate::watch_set(
+            None,
+            None,
+            Some(&upstream_tls(upstream::TAG, &mount)),
+            &config
+        )
+        .watched(),
+        vec![
+            mount.path("ca.pem").as_path(),
+            mount.path("client.pem").as_path(),
+            mount.path("client-key.pem").as_path(),
+            config.path(),
+        ],
+        "the tag hop's bundle and client identity join the set"
     );
 }
 
@@ -468,7 +499,8 @@ fn the_gauge_names_this_service_and_each_certificate_it_holds() {
     metrics::with_local_recorder(&recorder, || {
         rotate::watch_set(
             Some(&listener_tls(&mount)),
-            Some(&upstream_tls(&mount)),
+            Some(&upstream_tls(upstream::WIKI_DB, &mount)),
+            None,
             &config,
         )
         .export_not_after()
@@ -554,7 +586,8 @@ fn the_unreadable_gauge_carries_this_service_and_is_published_at_zero_too() {
     let config = configuration("tlsRotation:\n  pollSeconds: 17\n  splayMaxSeconds: 941\n");
     let inputs = rotate::watch_set(
         Some(&listener_tls(&mount)),
-        Some(&upstream_tls(&mount)),
+        Some(&upstream_tls(upstream::WIKI_DB, &mount)),
+        None,
         &config,
     );
 
@@ -668,5 +701,41 @@ fn the_chart_mounts_the_shared_configmap_where_this_binary_looks_for_it() {
          this chart's deployment.yaml names {shared_dir} as its mountPath — a pod would exit \
          at boot naming a path this chart never mounts",
         mounted.path().display()
+    );
+}
+
+/// W5 (D4, P12): the crate has no `sqlx` and no `yadgar-store` dependency, and
+/// it has the shared secret-scan crate. A logic service reaches its data only
+/// over the `-db` API.
+///
+/// `Cargo.lock` is the resolved dependency graph `cargo tree` prints, so the
+/// check reads it rather than running cargo inside a test. Every package in the
+/// lock is in the tree of some target of this crate, dev-dependencies included,
+/// so an absence here is an absence from `cargo tree` too.
+#[test]
+fn the_crate_has_no_sqlx_and_no_yadgar_store_and_has_the_secret_scan() {
+    let lock = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.lock"))
+        .expect("Cargo.lock is committed");
+    let names: Vec<&str> = lock
+        .lines()
+        .filter_map(|l| l.strip_prefix("name = \""))
+        .filter_map(|l| l.strip_suffix('"'))
+        .collect();
+    assert!(
+        names.contains(&"yadgar-wiki"),
+        "the lock must list this crate, or the parse is wrong: {names:?}"
+    );
+    let banned: Vec<&&str> = names
+        .iter()
+        .filter(|n| n.starts_with("sqlx") || **n == "yadgar-store")
+        .collect();
+    assert!(
+        banned.is_empty(),
+        "D4: wiki holds no store, but the dependency graph has {banned:?}"
+    );
+    // P12: the shared secret scanner is in the graph (ADR-1702 QQ6).
+    assert!(
+        names.contains(&"yadgar-secret-scan"),
+        "the crate must depend on the shared secret-scan crate: {names:?}"
     );
 }
