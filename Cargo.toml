@@ -56,6 +56,11 @@ yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v
 # Every write's patch guards and the caller fingerprint are SHA-256 (W5,
 # "Edits and the patch"). Already in the lock file through yadgar-lifecycle.
 sha2 = "0.11"
+# THE SEAL (queue QU11; ADR-1703 QQ13; plans/the-queue-module.md, "The seal"):
+# HMAC-SHA256 over the job's canonical Scope, key and payload. `hmac` is the
+# RustCrypto companion of `sha2` above, and `verify_slice` compares in
+# constant time. The same crate and version memory's QU7 uses.
+hmac = "0.13"
 # THE SHARED SECRET SCANNER (W5; ADR-1672, ADR-1702 QQ6; plans/the-secret-scan-crate.md).
 # The rule set, the scan and the refusal text live there, once for the estate;
 # `src/` holds no rule set of its own. Pinned by a published tag (ADR-0526).

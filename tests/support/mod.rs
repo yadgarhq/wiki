@@ -33,6 +33,8 @@
 /// The fake `wiki-db` and the rig that wires the real handlers to it and
 /// to the D51 `TagStub`.
 pub mod fake_db;
+/// A fake `queue` and the producer rig (queue QU11).
+pub mod fake_queue;
 /// A scripted `TagService`: delays, names, alias expansions, faults.
 pub mod fake_tag;
 /// Request builders every W5 test target shares.
@@ -106,7 +108,34 @@ pub fn cleartext_env() -> Vec<(&'static str, &'static str)> {
         ("LISTEN_KEEPALIVE_TIMEOUT_SECS", "10"),
         ("LISTEN_MAX_HEADER_LIST_BYTES", "16384"),
         ("LISTEN_MAX_CONNECTION_AGE_SECS", "1800"),
+        // QUEUE QU11: the queue hop and the sealing keys, required with no
+        // default. The dial is lazy (ADR-0532), so nothing answers on it.
+        ("QUEUE_HOST", "127.0.0.1"),
+        ("QUEUE_PORT", "50054"),
+        ("QUEUE_TLS_ENABLED", "0"),
+        ("QUEUE_REQUEST_TIMEOUT_SECONDS", "14"),
+        ("WIKI_SEAL_KEY_DIR", seal_key_dir()),
     ]
+}
+
+/// A directory holding one sealing key, `current`, minted once per test
+/// binary run: never a key in the repository. The path is under cargo's
+/// per-target temporary directory, outside the overlaid `/etc`.
+pub fn seal_key_dir() -> &'static str {
+    static DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("wiki-seal-key-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("the key directory must be created");
+        let key: String = fake_queue::minted_key()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        std::fs::write(dir.join("current"), format!("1:{key}\n"))
+            .expect("the key file must be written");
+        dir.to_string_lossy().into_owned()
+    })
+    .as_str()
 }
 
 /// One line the binary wrote, and which stream it came from.

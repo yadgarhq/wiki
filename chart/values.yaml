@@ -209,6 +209,42 @@ tag:
     clientCertSecretKey: tls.crt
     clientKeySecretKey: tls.key
 
+# THE queue HOP (queue QU11; plans/the-queue-module.md). `SubmitWikiPage`
+# enqueues each create through `queue` `EnqueueWrite`.
+#
+# `host` AND `port` HAVE NO DEFAULT AND ARE SCHEMA-`required` (ADR-0569): the
+# binary refuses to boot without `QUEUE_HOST` and `QUEUE_PORT`. Set them to
+# `queue` and 50052 in a deployment that runs queue. `chart/ci/values.yaml`
+# states both for the offline gates.
+queue:
+  # A CEILING on each EnqueueWrite (ADR-1019), values 14, schema 14-59. Each
+  # call takes the lesser of this and what the gateway's own deadline left.
+  requestTimeoutSeconds: 14
+
+  # The TRANSPORT to queue, the same shape as `tag.tls`: `enabled` ships no
+  # default (ADR-0845). `queue` admits `wiki-caller` alone on EnqueueWrite
+  # (queue QU5), so a live deployment sets `enabled` and `clientCertSecret`
+  # (queue P7).
+  tls:
+    caSecret: queue-tls
+    caSecretKey: ca.crt
+    domain: ""
+    clientCertSecret: ""
+    clientCertSecretKey: tls.crt
+    clientKeySecretKey: tls.key
+
+# THE SEALING KEY (queue QU11; ADR-1703 QQ13; plans/the-queue-module.md, "The
+# seal"). `secretName` names a Secret mounted into THIS pod only, at
+# `/var/run/secrets/seal-key`, rendered as `WIKI_SEAL_KEY_DIR`. It holds the
+# data key `current` and, after a rotation, `previous`; each is one line,
+# `<id>:<hex>`: a key id of 1 to 255 and a key of 32 to 64 bytes in
+# hexadecimal. The two ids differ. A replaced Secret ends the pod (the
+# ADR-0523 watch) and the next boot seals under the new current key; jobs
+# sealed under `previous` still verify.
+#
+# NO DEFAULT, AND SCHEMA-`required`: the binary refuses to boot without a key.
+sealKey: {}
+
 # THE SECRET SCAN ON EVERY WRITE (W5; plans/the-secret-scan-crate.md). The
 # scan's own time budget, in whole milliseconds, rendered as
 # `WIKI_SECRET_SCAN_DEADLINE_MS`. The binary has NO compiled-in default
@@ -454,5 +490,5 @@ topologySpread:
 # to render no policy.
 networkPolicy:
   enabled: true
-  clients: [gateway]
+  clients: [gateway, write]
   scrapeFrom: {}

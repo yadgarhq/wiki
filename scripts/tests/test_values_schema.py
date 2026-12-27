@@ -109,8 +109,20 @@ OPEN_VALUES_PATHS = ("resources", "rollingUpdate")
 # (ADR-0847), because a schema `type: string` or `enum` would pre-empt the
 # named refusal a bare `off` needs — YAML reads it as `false` (coordinator
 # convention item 1). BOOLEAN_SWITCHES is the typed subset.
-REQUIRED_NO_DEFAULT = ("tls.enabled", "wikiDb.tls.enabled", "tag.tls.enabled", "tls.clientAuth")
-BOOLEAN_SWITCHES = ("tls.enabled", "wikiDb.tls.enabled", "tag.tls.enabled")
+REQUIRED_NO_DEFAULT = (
+    "tls.enabled",
+    "wikiDb.tls.enabled",
+    "tag.tls.enabled",
+    "tls.clientAuth",
+    # QUEUE QU11: the queue hop and the sealing-key Secret, required with no
+    # default ("the chart's sealing-key Secret name is schema-`required` with
+    # no default"). `chart/ci/values.yaml` states each.
+    "queue.host",
+    "queue.port",
+    "queue.tls.enabled",
+    "sealKey.secretName",
+)
+BOOLEAN_SWITCHES = ("tls.enabled", "wikiDb.tls.enabled", "tag.tls.enabled", "queue.tls.enabled")
 
 # THE TYPED, BOUNDED, REQUIRED LEAVES THAT DO SHIP A DEFAULT. Each is
 # `type: integer` with a `minimum` and `maximum`, and its parent lists it under
@@ -130,6 +142,9 @@ REQUIRED_BOUNDED_INTEGER = {
     # W5: the tag hop's ceiling, the same shape and the same range (W5,
     # "Request bounds"). Default 15, above tag's own 14 s hop to tag-db.
     "tag.requestTimeoutSeconds": (14, 59),
+    # queue QU11: the queue hop's ceiling, values 14, schema 14-59 (the queue
+    # plan, "Request bounds").
+    "queue.requestTimeoutSeconds": (14, 59),
     # W5: the secret scan's own deadline in milliseconds, up to dial's longest
     # request ceiling (59 s). Default 1000 (plans/the-secret-scan-crate.md).
     "secretScan.deadlineMs": (1, 59000),
@@ -275,9 +290,10 @@ def test_the_schema_closes_every_block():
 def test_the_schema_declares_exactly_the_keys_values_yaml_and_the_extras_supply():
     # REQUIRED_NO_DEFAULT keys are declared in the schema but deliberately
     # absent from `values.yaml` (ADR-0845) — see that set's own comment.
+    # `sealKey: {}` is the empty block its one required key lives in.
     assert declared_key_set(load_schema()) - set(REQUIRED_NO_DEFAULT) == supplied_key_set(
         load_values()
-    )
+    ) - {"sealKey"}
 
 
 def test_the_schema_declares_global_as_a_bare_open_map():
@@ -586,7 +602,14 @@ def test_client_auth_absent_is_refused_by_the_render_check_where_no_schema_runs(
     schema = json.loads((copy / "values.schema.json").read_text())
     schema["properties"]["tls"]["required"] = ["enabled"]
     (copy / "values.schema.json").write_text(json.dumps(schema))
-    body = {"tls": {"enabled": True}, "wikiDb": {"tls": {"enabled": True}}, "tag": {"tls": {"enabled": True}}}
+    body = {
+        "tls": {"enabled": True},
+        "wikiDb": {"tls": {"enabled": True}},
+        "tag": {"tls": {"enabled": True}},
+        # QU11: the queue hop and the sealing key have no default either.
+        "queue": {"host": "queue", "port": 50052, "tls": {"enabled": True}},
+        "sealKey": {"secretName": "wiki-seal-key"},
+    }
     result = helm("template", "x", str(copy), "-f", values_file(tmp_path, "ca-absent-k1", body))
     assert result.returncode != 0, result.stdout
     assert "`tls.clientAuth` is absent" in result.stderr
@@ -796,10 +819,19 @@ def test_dropping_tls_required_degrades_the_bare_lint_message(tmp_path):
     schema["properties"]["tls"]["required"] = []
     schema["properties"]["wikiDb"]["properties"]["tls"]["required"] = []
     schema["properties"]["tag"]["properties"]["tls"]["required"] = []
+    # QU11: the queue hop's switch is dropped the same way. Its host, port
+    # and the sealing key have no default and no switch, so they are SET:
+    # their `required` is not what this mutation is about.
+    schema["properties"]["queue"]["properties"]["tls"]["required"] = []
     (copy / "values.schema.json").write_text(json.dumps(schema))
+    queue_and_seal = [
+        "--set", "queue.host=queue",
+        "--set", "queue.port=50052",
+        "--set", "sealKey.secretName=wiki-seal-key",
+    ]
 
     result = subprocess.run(
-        ["helm", "lint", "--strict", str(copy)], capture_output=True, text=True
+        ["helm", "lint", "--strict", str(copy), *queue_and_seal], capture_output=True, text=True
     )
     combined = result.stdout + result.stderr
     assert result.returncode != 0, (
@@ -1003,3 +1035,48 @@ def test_a_null_or_scalar_limits_block_is_refused_naming_it_by_the_render_check(
     assert named in result.stderr, result.stderr
     assert "nil pointer" not in result.stderr, result.stderr
     assert "can't evaluate field" not in result.stderr, result.stderr
+
+
+# QUEUE QU11: "the chart's sealing-key Secret name is schema-`required` with
+# no default", and so are the queue hop's host, port and TLS switch.
+def test_the_seal_key_and_the_queue_hop_are_required_with_no_default():
+    schema = load_schema()["properties"]
+    seal = schema["sealKey"]
+    assert seal["additionalProperties"] is False
+    assert seal["properties"]["secretName"] == {}
+    assert seal["required"] == ["secretName"]
+    queue = schema["queue"]
+    assert sorted(queue["required"]) == ["host", "port", "requestTimeoutSeconds"]
+    assert queue["properties"]["tls"]["required"] == ["enabled"]
+    values = load_values()
+    assert values["sealKey"] == {}, "no default sealing Secret"
+    assert "host" not in values["queue"] and "port" not in values["queue"]
+    assert "enabled" not in values["queue"]["tls"]
+
+
+def test_a_render_without_the_seal_key_or_the_queue_host_is_refused(tmp_path):
+    ci = yaml.safe_load(CI_VALUES.read_text())
+    for path in (("sealKey", "secretName"), ("queue", "host"), ("queue", "port")):
+        values = yaml.safe_load(CI_VALUES.read_text())
+        del values[path[0]][path[1]]
+        result = helm("template", "x", str(CHART), "-f", values_file(tmp_path, "v", values))
+        assert result.returncode != 0, path
+        assert path[1] in result.stderr, (path, result.stderr)
+    assert ci["sealKey"]["secretName"]
+
+
+def test_the_queue_hop_and_the_seal_key_render():
+    result = render()
+    assert result.returncode == 0, result.stderr
+    for var in (
+        "QUEUE_HOST",
+        "QUEUE_PORT",
+        "QUEUE_REQUEST_TIMEOUT_SECONDS",
+        "QUEUE_TLS_ENABLED",
+        "QUEUE_TLS_CA_FILE",
+        "WIKI_SEAL_KEY_DIR",
+    ):
+        assert f"name: {var}" in result.stdout, var
+    ci = yaml.safe_load(CI_VALUES.read_text())
+    assert f"secretName: {ci['sealKey']['secretName']}" in result.stdout
+    assert "mountPath: /var/run/secrets/seal-key" in result.stdout

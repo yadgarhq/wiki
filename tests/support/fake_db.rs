@@ -87,6 +87,9 @@ struct State {
     /// What `ListWikiPages` answers when set, passed through as given.
     list: Option<Vec<db::WikiPageSummary>>,
     next: u64,
+    /// D9 on `CreateWikiPage` (queue QU11): a key seen before replays its
+    /// page and writes nothing, as wiki-db does. Off unless a test asks.
+    d9: Option<HashMap<String, db::CreateWikiPageResponse>>,
 }
 
 /// A handle on the fake's state, kept by the test.
@@ -178,6 +181,16 @@ impl FakeDb {
         );
     }
 
+    /// Replay a create under a key seen before, as wiki-db's D9 does.
+    pub fn keep_d9(&self) {
+        self.state().d9 = Some(HashMap::new());
+    }
+
+    /// How many pages are stored.
+    pub fn rows(&self) -> usize {
+        self.state().rows.len()
+    }
+
     /// Make `ListWikiPages` answer these summaries.
     pub fn list_answers(&self, summaries: Vec<db::WikiPageSummary>) {
         self.state().list = Some(summaries);
@@ -245,6 +258,10 @@ impl WikiDbService for FakeDb {
         self.record(Seen::Create(request.get_ref().clone()))?;
         let req = request.into_inner();
         let mut state = self.state();
+        let key = key_of(req.idempotency.as_ref()).to_string();
+        if let Some(done) = state.d9.as_ref().and_then(|d| d.get(&key)) {
+            return Ok(Response::new(done.clone()));
+        }
         state.next += 1;
         let mut page = req.page.unwrap_or_default();
         let mut meta = page.meta.take().unwrap_or_default();
@@ -252,9 +269,11 @@ impl WikiDbService for FakeDb {
         meta.version = 1;
         page.meta = Some(meta.clone());
         state.rows.insert(meta.id.clone(), page);
-        Ok(Response::new(db::CreateWikiPageResponse {
-            meta: Some(meta),
-        }))
+        let answer = db::CreateWikiPageResponse { meta: Some(meta) };
+        if let Some(d9) = state.d9.as_mut() {
+            d9.insert(key, answer.clone());
+        }
+        Ok(Response::new(answer))
     }
 
     async fn update_wiki_page(

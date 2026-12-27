@@ -48,6 +48,18 @@ pub mod pb {
                 tonic::include_proto!("yadgar.common.v1");
             }
         }
+        pub mod queue {
+            #[allow(clippy::doc_lazy_continuation)]
+            pub mod v1 {
+                tonic::include_proto!("yadgar.queue.v1");
+            }
+        }
+        pub mod queueapi {
+            #[allow(clippy::doc_lazy_continuation)]
+            pub mod v1 {
+                tonic::include_proto!("yadgar.queueapi.v1");
+            }
+        }
         pub mod tag {
             #[allow(clippy::doc_lazy_continuation)]
             pub mod v1 {

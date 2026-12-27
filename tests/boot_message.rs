@@ -295,3 +295,42 @@ fn a_missing_or_bad_secret_scan_deadline_refuses_the_boot() {
         assert!(line.contains("secretScan.deadlineMs"), "{value:?}: {line}");
     }
 }
+
+/// QU11: with `QUEUE_HOST`, `QUEUE_PORT`, `QUEUE_TLS_ENABLED`,
+/// `QUEUE_REQUEST_TIMEOUT_SECONDS` or the sealing-key path unset, `wiki`
+/// refuses to boot naming THAT variable. Every other variable is set validly.
+/// All are read before `shared.yaml`, so no mount namespace.
+#[test]
+fn each_unset_queue_or_seal_variable_refuses_the_boot_by_name() {
+    for var in [
+        "QUEUE_HOST",
+        "QUEUE_PORT",
+        "QUEUE_TLS_ENABLED",
+        "QUEUE_REQUEST_TIMEOUT_SECONDS",
+        "WIKI_SEAL_KEY_DIR",
+    ] {
+        let mut vars = cleartext_env();
+        vars.retain(|(k, _)| *k != var);
+        let line = refusal_without_mounts(&vars);
+        assert!(
+            line.contains(var),
+            "{var}: the refusal must name the variable: {line}"
+        );
+    }
+}
+
+/// QU11: a sealing-key path with no usable key refuses the boot, naming the
+/// file and the chart key, never the contents.
+#[test]
+fn a_sealing_key_path_with_no_usable_key_refuses_the_boot() {
+    let empty = std::env::temp_dir().join(format!("wiki-no-seal-key-{}", std::process::id()));
+    std::fs::create_dir_all(&empty).unwrap();
+    let path = empty.to_string_lossy().into_owned();
+    let mut vars: Vec<(&str, &str)> = cleartext_env();
+    vars.retain(|(k, _)| *k != "WIKI_SEAL_KEY_DIR");
+    vars.push(("WIKI_SEAL_KEY_DIR", &path));
+    let line = refusal_without_mounts(&vars);
+    assert!(line.contains("current"), "{line}");
+    assert!(line.contains("sealKey.secretName"), "{line}");
+    let _ = std::fs::remove_dir_all(&empty);
+}

@@ -21,7 +21,9 @@ use tonic::transport::Server;
 use yadgar_lifecycle::{drain_within, shutdown, Drain, DRAIN_BUDGET};
 use yadgar_wiki::rotate::{self, Inputs, Schedule};
 use yadgar_wiki::serve::{ClientAuth, ServerTls};
+use yadgar_wiki::service::seal::{SealKeys, KEY_CHART_KEY, KEY_DIR_VARIABLE};
 use yadgar_wiki::service::Wiki;
+use yadgar_wiki::upstream::{self, UpstreamTls, QUEUE, QUEUE_TIMEOUT};
 
 use crate::{env_required, refusal};
 
@@ -145,4 +147,64 @@ pub async fn serve_until_drained(
     }
 
     Ok(())
+}
+
+/// THE PRODUCER'S HOPS (queue QU11): the `queue` channel `SubmitWikiPage`
+/// enqueues through, and the sealing keys `SubmitWikiPage` and
+/// `ApplyQueuedWrite` use.
+///
+/// Read in `main`'s order: the values first, so the watch set can hold the
+/// queue's TLS files and the key files as they were read, then the dial.
+pub struct Producer {
+    host: String,
+    port: u16,
+    tls: Option<UpstreamTls>,
+    ceiling: std::time::Duration,
+    pub keys: SealKeys,
+}
+
+impl Producer {
+    /// Every value is REQUIRED with no default (ADR-0569), and each refusal
+    /// names its variable: `QUEUE_HOST`, `QUEUE_PORT`, `QUEUE_TLS_ENABLED`
+    /// (and its companions, ADR-0845), `QUEUE_REQUEST_TIMEOUT_SECONDS`, and
+    /// `WIKI_SEAL_KEY_DIR`. The key files must read and parse, or the boot is
+    /// refused naming the file (D69: a permanent gap).
+    pub fn from_env() -> Result<Self, String> {
+        let host = env_required("QUEUE_HOST")?;
+        let port = crate::port("QUEUE_PORT")?;
+        let tls = UpstreamTls::from_env(QUEUE).map_err(|e| e.to_string())?;
+        let ceiling = QUEUE_TIMEOUT.from_env().map_err(|e| e.to_string())?;
+        let dir = env_required(KEY_DIR_VARIABLE)
+            .map_err(|e| format!("{e} It names the directory `{KEY_CHART_KEY}` is mounted at."))?;
+        let keys = SealKeys::read_dir(std::path::Path::new(&dir))?;
+        Ok(Self {
+            host,
+            port,
+            tls,
+            ceiling,
+            keys,
+        })
+    }
+
+    /// The queue hop's TLS material, for the watch set.
+    pub fn queue_tls(&self) -> Option<&UpstreamTls> {
+        self.tls.as_ref()
+    }
+
+    /// `wiki` with the `queue` hop dialled (lazily, ADR-0532) and the keys
+    /// attached.
+    pub async fn attach(self, wiki: Wiki) -> Result<Wiki, String> {
+        let channel = upstream::connect(&self.host, self.port, self.tls.as_ref(), self.ceiling)
+            .await
+            .map_err(|e| refusal(&e))?;
+        tracing::info!(
+            queue_tls = self.tls.is_some(),
+            queue_ceiling_secs = self.ceiling.as_secs(),
+            seal_key_id = self.keys.current_id(),
+            "connected to queue; the producer verbs are configured"
+        );
+        Ok(wiki
+            .with_queue(channel, self.ceiling)
+            .with_seal_keys(self.keys))
+    }
 }
