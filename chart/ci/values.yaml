@@ -41,4 +41,13 @@ tag:
 # here as well as in `chart/values.yaml`, so every offline render a shared
 # gate makes admits the same caller the shipped default admits.
 networkPolicy:
-  clients: [gateway]
+  clients: [gateway, write]
+# QUEUE QU11: the queue hop and the sealing-key Secret carry no default, so the
+# offline render states them.
+queue:
+  host: queue
+  port: 50052
+  tls:
+    enabled: true
+sealKey:
+  secretName: wiki-seal-key

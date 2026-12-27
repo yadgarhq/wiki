@@ -15,7 +15,12 @@
 //!   lookup, the read, the patch, the CAS write; and the remove order
 //!   (`keyed`), with `VERSION_MISMATCH:` only when wiki's own read differed
 //!   (ADR-1042 rule 10);
-//! - the large-page warning (`crate::size`, ADR-1679).
+//! - the large-page warning (`crate::size`, ADR-1679);
+//! - the queued create (queue QU11, ADR-1701 QQ3): `SubmitWikiPage`
+//!   (`submit`) checks, scans, seals and enqueues a job through `queue`, and
+//!   `WriteSinkService.ApplyQueuedWrite` (`sink`) verifies the seal and runs
+//!   the `CreateWikiPage` path for `write`. Each admits one client leaf
+//!   (`caller`).
 //!
 //! Every other answer, and every refusal `wiki-db` or `tag` makes, reaches
 //! the caller UNCHANGED, code and message (`forwarded`).
@@ -42,11 +47,15 @@ use yadgar_telemetry::grpc::status_name;
 use yadgar_telemetry::observe::{Call, Outcome};
 
 use crate::pb::yadgar::common::v1::{Idempotency, Scope};
+use crate::pb::yadgar::queueapi::v1::queue_service_client::QueueServiceClient;
+use crate::pb::yadgar::queueapi::v1::write_sink_service_server::WriteSinkServiceServer;
 use crate::pb::yadgar::tagapi::v1::tag_service_client::TagServiceClient;
 use crate::pb::yadgar::wiki::v1::wiki_db_service_client::WikiDbServiceClient;
 use crate::pb::yadgar::wikiapi::v1::wiki_service_server::WikiServiceServer;
 use crate::scan::SecretScan;
 
+/// The caller gates on the two queued-create verbs (queue QU11).
+mod caller;
 /// The request-only checks: key, bounds, mask, patch shape, digests.
 mod checks;
 /// `EditWikiPage`'s order, steps 2 to 8.
@@ -55,8 +64,17 @@ mod edit;
 mod handlers;
 /// The keyed lookup, `RemoveWikiPage`'s order and the version token.
 mod keyed;
+/// The seal on a queued job (queue QU11, ADR-1703 QQ13).
+pub mod seal;
+/// `WriteSinkService.ApplyQueuedWrite`: the sink half (queue QU11).
+mod sink;
+/// `SubmitWikiPage`: the producer half of the queued create (queue QU11).
+mod submit;
 /// The tag flow: resolve on a write, name on a read, expand on a find.
 mod tags;
+
+pub use caller::{CALLER_REFUSED, GATEWAY_CALLER, NO_CALLER, WRITE_CALLER};
+pub use submit::{create_fingerprint, summary, SUMMARY_CHARS, SUMMARY_PREFIX};
 
 pub use checks::{MAX_KEY_CHARS, MAX_LINKS, MAX_LINK_BYTES, MAX_TAGS};
 pub use tags::TAG_NAMES_UNAVAILABLE;
@@ -94,6 +112,7 @@ fn key_of(idempotency: Option<&Idempotency>) -> &str {
 enum Hop {
     WikiDb,
     Tag,
+    Queue,
 }
 
 impl Hop {
@@ -101,6 +120,7 @@ impl Hop {
         match self {
             Hop::WikiDb => "wiki-db",
             Hop::Tag => "tag",
+            Hop::Queue => "queue",
         }
     }
 
@@ -108,6 +128,7 @@ impl Hop {
         match self {
             Hop::WikiDb => "wikiDb.requestTimeoutSeconds",
             Hop::Tag => "tag.requestTimeoutSeconds",
+            Hop::Queue => "queue.requestTimeoutSeconds",
         }
     }
 
@@ -218,6 +239,14 @@ pub struct Wiki {
     tag_ceiling: Duration,
     /// The shared secret scanner, built once at boot (ADR-1672).
     scan: SecretScan,
+    /// The `queue` hop `SubmitWikiPage` enqueues through, with its ceiling
+    /// (queue QU11). The binary always sets it ([`Wiki::with_queue`]); a
+    /// `Wiki` built without it answers `SubmitWikiPage` with `UNAVAILABLE`.
+    queue: Option<(QueueServiceClient<Channel>, Duration)>,
+    /// The sealing keys (ADR-1703 QQ13). The binary always sets them
+    /// ([`Wiki::with_seal_keys`]); a `Wiki` built without them queues and
+    /// applies nothing (`UNAVAILABLE`), so no job is ever unsealed.
+    seal: Option<std::sync::Arc<seal::SealKeys>>,
 }
 
 impl Wiki {
@@ -236,6 +265,8 @@ impl Wiki {
             db_ceiling,
             tag_ceiling,
             scan,
+            queue: None,
+            seal: None,
         }
     }
 
@@ -294,13 +325,28 @@ impl Wiki {
 /// at most what wiki-db sent, which wiki-db caps at 4,194,304 bytes.
 pub const MAX_DECODING_MESSAGE_BYTES: usize = 4_194_304; // ADR-0569-EXCEPTION(CB): contract bound, not a knob — tonic's default decoding limit, written down.
 
-/// The one service this binary serves, on the listener `server` binds. The
-/// binary's boot and the tests both build their router here, so a test serves
-/// what the pod serves.
+/// The largest `ApplyQueuedWriteRequest` the sink decodes, in bytes (#1256):
+/// the 4,194,304-byte payload bound `queue-db` enforces, plus 65,536 bytes
+/// for the `Scope`, the key, the job id and the seal around it. At tonic's
+/// default of 4 MiB a valid job at the payload bound would answer
+/// `OUT_OF_RANGE`, which `write` settles `REFUSED`: a notice instead of a
+/// write.
+pub const SINK_MAX_DECODING_MESSAGE_BYTES: usize = 4_194_304 + 65_536; // ADR-0569-EXCEPTION(CB): contract bound, not a knob — queue-db's payload bound plus the envelope (#1256).
+
+/// The services this binary serves, on the listener `server` binds:
+/// `WikiService` and queue's `WriteSinkService` (QU11), over the same `Wiki`
+/// and so the same channels and ceilings. The binary's boot and the tests
+/// both build their router here, so a test serves what the pod serves.
 pub fn routes(server: &mut Server, wiki: Wiki) -> Router {
-    server.add_service(
-        WikiServiceServer::new(wiki).max_decoding_message_size(MAX_DECODING_MESSAGE_BYTES),
-    )
+    server
+        .add_service(
+            WikiServiceServer::new(wiki.clone())
+                .max_decoding_message_size(MAX_DECODING_MESSAGE_BYTES),
+        )
+        .add_service(
+            WriteSinkServiceServer::new(wiki)
+                .max_decoding_message_size(SINK_MAX_DECODING_MESSAGE_BYTES),
+        )
 }
 
 /// Run a handler body under the telemetry record its handler opened. The

@@ -1,4 +1,4 @@
-//! The seven `WikiService` handlers. The trait implementation is here; the
+//! The eight `WikiService` handlers. The trait implementation is here; the
 //! edit order is in `edit`, the remove order in `keyed`, the tag flow in
 //! `tags`, and the request-only checks in `checks`.
 //!
@@ -8,6 +8,7 @@
 
 use tonic::{Request, Response, Status};
 use yadgar_dial::Deadline;
+use yadgar_lifecycle::serve_tls::caller_common_name;
 use yadgar_telemetry::observe::Call;
 use yadgar_telemetry::pb::yadgar::telemetry::v1::Kind;
 
@@ -34,47 +35,18 @@ impl WikiService for Wiki {
             Kind::Write,
             tel_scope(req.scope.as_ref()),
         );
-        observed(call, one, async move {
-            let key = write_key(req.idempotency.as_ref())?.to_string();
-            check_create(&req)?;
-            // The scan before any upstream call, ResolveTags included: a
-            // refused write adds no PROPOSED tag (ADR-1672, ADR-1702 QQ6).
-            self.scan.check(deadline, create_fields(&req)).await?;
-            let resolved = self
-                .resolve(deadline, req.scope.clone(), &key, req.tags)
-                .await?;
-            let written = req.content.len();
-            // Only the two Meta fields the caller may state (ADR-1621);
-            // wiki-db assigns every other one.
-            let sent = db::CreateWikiPageRequest {
-                idempotency: req.idempotency,
-                scope: req.scope,
-                page: Some(db::WikiPage {
-                    meta: Some(Meta {
-                        visibility: req.visibility,
-                        team_id: req.team_id,
-                        ..Default::default()
-                    }),
-                    name: req.name,
-                    title: req.title,
-                    content: req.content,
-                    category: req.category,
-                    tags: resolved.ids,
-                    links: req.links,
-                }),
-            };
-            let answer = self
-                .db(deadline, "CreateWikiPage", sent, |mut c, r| async move {
-                    c.create_wiki_page(r).await
-                })
-                .await?;
-            Ok(api::CreateWikiPageResponse {
-                meta: answer.meta,
-                tags: resolved.tags,
-                warnings: size::warnings(written),
-            })
-        })
-        .await
+        observed(call, one, self.create(deadline, req)).await
+    }
+
+    /// Queues a create (queue QU11). The peer's verified common name is read
+    /// here, before the request is consumed, and the gate in `caller`
+    /// decides.
+    async fn submit_wiki_page(
+        &self,
+        request: Request<api::SubmitWikiPageRequest>,
+    ) -> Result<Response<api::SubmitWikiPageResponse>, Status> {
+        self.submit_wiki_page_as(caller_common_name(&request).as_deref(), request)
+            .await
     }
 
     async fn read_wiki_page(
@@ -281,5 +253,56 @@ impl WikiService for Wiki {
             tel_scope(req.scope.as_ref()),
         );
         observed(call, one, self.remove(req, deadline)).await
+    }
+}
+
+impl Wiki {
+    /// The `CreateWikiPage` path (W5): the logic tier's refusals, the secret
+    /// scan, `ResolveTags`, then wiki-db. `CreateWikiPage` runs it for the
+    /// gateway and `ApplyQueuedWrite` for `write`, with the job's `Scope` and
+    /// key (queue QU11), so the two cannot drift.
+    pub(super) async fn create(
+        &self,
+        deadline: Deadline,
+        req: api::CreateWikiPageRequest,
+    ) -> Result<api::CreateWikiPageResponse, Status> {
+        let key = write_key(req.idempotency.as_ref())?.to_string();
+        check_create(&req)?;
+        // The scan before any upstream call, ResolveTags included: a
+        // refused write adds no PROPOSED tag (ADR-1672, ADR-1702 QQ6).
+        self.scan.check(deadline, create_fields(&req)).await?;
+        let resolved = self
+            .resolve(deadline, req.scope.clone(), &key, req.tags)
+            .await?;
+        let written = req.content.len();
+        // Only the two Meta fields the caller may state (ADR-1621);
+        // wiki-db assigns every other one.
+        let sent = db::CreateWikiPageRequest {
+            idempotency: req.idempotency,
+            scope: req.scope,
+            page: Some(db::WikiPage {
+                meta: Some(Meta {
+                    visibility: req.visibility,
+                    team_id: req.team_id,
+                    ..Default::default()
+                }),
+                name: req.name,
+                title: req.title,
+                content: req.content,
+                category: req.category,
+                tags: resolved.ids,
+                links: req.links,
+            }),
+        };
+        let answer = self
+            .db(deadline, "CreateWikiPage", sent, |mut c, r| async move {
+                c.create_wiki_page(r).await
+            })
+            .await?;
+        Ok(api::CreateWikiPageResponse {
+            meta: answer.meta,
+            tags: resolved.tags,
+            warnings: size::warnings(written),
+        })
     }
 }

@@ -44,6 +44,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .compile_protos(
             &[
                 "proto/yadgar/common/v1/common.proto",
+                // queue QU11: a CLIENT of QueueService (EnqueueWrite) and a
+                // SERVER of WriteSinkService (ApplyQueuedWrite).
+                "proto/yadgar/queue/v1/queue.proto",
+                "proto/yadgar/queueapi/v1/queueapi.proto",
                 "proto/yadgar/tag/v1/tag.proto",
                 "proto/yadgar/tagapi/v1/tagapi.proto",
                 "proto/yadgar/wiki/v1/wiki.proto",

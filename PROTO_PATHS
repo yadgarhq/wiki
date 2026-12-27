@@ -6,7 +6,13 @@
 # plan names them (W5): this service is a CLIENT of WikiDbService and of
 # TagService, so it needs both service definitions, not only the messages the
 # API references.
+#
+# yadgar/queue/v1 and yadgar/queueapi/v1 (queue QU11): this service is a CLIENT
+# of QueueService (EnqueueWrite, for SubmitWikiPage) and SERVES WriteSinkService
+# (ApplyQueuedWrite, for write).
 yadgar/common/v1
+yadgar/queue/v1
+yadgar/queueapi/v1
 yadgar/tag/v1
 yadgar/tagapi/v1
 yadgar/wiki/v1
