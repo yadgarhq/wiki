@@ -8,12 +8,15 @@
 //! holder of `queue-db`'s credentials cannot create a page as another user
 //! through the queue: a forged or altered job fails the verify.
 //!
-//! **THE SEAL DOES NOT PROTECT AGAINST `write`.** `write` reaches this port
-//! (`networkPolicy.clients`), and `service::routes` serves `WikiService` on
-//! the same port as `WriteSinkService`. The seven older `WikiService` verbs
-//! check no caller name, so a compromised `write` can call `CreateWikiPage`,
-//! `EditWikiPage` or `RemoveWikiPage` directly with any `Scope`. The
-//! write-caller gate follow-up (yaadgaar #1289) closes that.
+//! **THE SEAL DOES NOT PROTECT AGAINST `write`; THE CALLER GATE DOES.**
+//! `write` reaches this port (`networkPolicy.clients`), and
+//! `service::routes` serves `WikiService` on the same port as
+//! `WriteSinkService`. Every `WikiService` verb refuses `write`'s client leaf
+//! with `PERMISSION_DENIED` before any other check (yaadgaar #1289,
+//! `caller::refuse`), so a compromised `write` cannot call `CreateWikiPage`,
+//! `EditWikiPage` or `RemoveWikiPage` directly with a forged `Scope`. That
+//! gap is closed. On an install with `clientAuth` off no call carries a name,
+//! so the gate cannot tell `write` apart there.
 //!
 //! **THE LAYOUT** (QO3 (a), taken under ADR-1804): one byte of key id, then
 //! the 32-byte HMAC-SHA256. 33 bytes, inside the 1-64 the proto allows. The

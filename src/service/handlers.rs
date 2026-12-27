@@ -2,9 +2,9 @@
 //! edit order is in `edit`, the remove order in `keyed`, the tag flow in
 //! `tags`, and the request-only checks in `checks`.
 //!
-//! Each handler opens its telemetry record first, checks what the logic tier
-//! refuses before any upstream call, then makes its calls under one
-//! `Deadline` (ADR-1019).
+//! Each handler opens its telemetry record first, refuses `write`'s client
+//! leaf (yaadgaar #1289), checks what the logic tier refuses before any
+//! upstream call, then makes its calls under one `Deadline` (ADR-1019).
 
 use tonic::{Request, Response, Status};
 use yadgar_dial::Deadline;
@@ -12,6 +12,7 @@ use yadgar_lifecycle::serve_tls::caller_common_name;
 use yadgar_telemetry::observe::Call;
 use yadgar_telemetry::pb::yadgar::telemetry::v1::Kind;
 
+use super::caller::{refuse, WRITE_CALLER};
 use super::checks::{check_create, check_page_size, create_fields, write_key};
 use super::tags::{distinct, Filter};
 use super::{observed, one, tel_scope, Wiki, SERVICE};
@@ -21,6 +22,13 @@ use crate::pb::yadgar::wikiapi::v1 as api;
 use crate::pb::yadgar::wikiapi::v1::wiki_service_server::WikiService;
 use crate::size;
 
+/// Refuse `write`'s client leaf on `rpc` (yaadgaar #1289). `write` reaches
+/// this port for `ApplyQueuedWrite` alone; every `WikiService` verb but the
+/// gateway-only `SubmitWikiPage` runs this first.
+fn refuse_write(rpc: &'static str, caller: Option<&str>) -> Result<(), Status> {
+    refuse(rpc, WRITE_CALLER, caller)
+}
+
 #[tonic::async_trait]
 impl WikiService for Wiki {
     async fn create_wiki_page(
@@ -28,6 +36,7 @@ impl WikiService for Wiki {
         request: Request<api::CreateWikiPageRequest>,
     ) -> Result<Response<api::CreateWikiPageResponse>, Status> {
         let deadline = Deadline::of(&request);
+        let caller = caller_common_name(&request);
         let req = request.into_inner();
         let call = Call::start(
             SERVICE,
@@ -35,7 +44,11 @@ impl WikiService for Wiki {
             Kind::Write,
             tel_scope(req.scope.as_ref()),
         );
-        observed(call, one, self.create(deadline, req)).await
+        observed(call, one, async move {
+            refuse_write("CreateWikiPage", caller.as_deref())?;
+            self.create(deadline, req).await
+        })
+        .await
     }
 
     /// Queues a create (queue QU11). The peer's verified common name is read
@@ -54,6 +67,7 @@ impl WikiService for Wiki {
         request: Request<api::ReadWikiPageRequest>,
     ) -> Result<Response<api::ReadWikiPageResponse>, Status> {
         let deadline = Deadline::of(&request);
+        let caller = caller_common_name(&request);
         let req = request.into_inner();
         let call = Call::start(
             SERVICE,
@@ -62,6 +76,7 @@ impl WikiService for Wiki {
             tel_scope(req.scope.as_ref()),
         );
         observed(call, one, async move {
+            refuse_write("ReadWikiPage", caller.as_deref())?;
             // Version 0 reads the head; any other value reads that version.
             let page = if req.version == 0 {
                 let sent = db::GetWikiPageRequest {
@@ -104,6 +119,7 @@ impl WikiService for Wiki {
         request: Request<api::BatchReadWikiPagesRequest>,
     ) -> Result<Response<api::BatchReadWikiPagesResponse>, Status> {
         let deadline = Deadline::of(&request);
+        let caller = caller_common_name(&request);
         let req = request.into_inner();
         let call = Call::start(
             SERVICE,
@@ -115,6 +131,7 @@ impl WikiService for Wiki {
             call,
             |r: &api::BatchReadWikiPagesResponse| r.pages.len(),
             async move {
+                refuse_write("BatchReadWikiPages", caller.as_deref())?;
                 let sent = db::BatchGetWikiPagesRequest {
                     scope: req.scope.clone(),
                     ids: req.ids,
@@ -141,6 +158,7 @@ impl WikiService for Wiki {
         request: Request<api::FindWikiPagesRequest>,
     ) -> Result<Response<api::FindWikiPagesResponse>, Status> {
         let deadline = Deadline::of(&request);
+        let caller = caller_common_name(&request);
         let req = request.into_inner();
         let call = Call::start(
             SERVICE,
@@ -152,6 +170,7 @@ impl WikiService for Wiki {
             call,
             |r: &api::FindWikiPagesResponse| r.pages.len(),
             async move {
+                refuse_write("FindWikiPages", caller.as_deref())?;
                 check_page_size(req.page_size)?;
                 // The tag filter first, failing closed (ADR-1799, WO19).
                 let require_tags = match self
@@ -191,6 +210,7 @@ impl WikiService for Wiki {
         request: Request<api::ListWikiPageVersionsRequest>,
     ) -> Result<Response<api::ListWikiPageVersionsResponse>, Status> {
         let deadline = Deadline::of(&request);
+        let caller = caller_common_name(&request);
         let req = request.into_inner();
         let call = Call::start(
             SERVICE,
@@ -202,6 +222,7 @@ impl WikiService for Wiki {
             call,
             |r: &api::ListWikiPageVersionsResponse| r.versions.len(),
             async move {
+                refuse_write("ListWikiPageVersions", caller.as_deref())?;
                 let sent = db::ListWikiPageVersionsRequest {
                     scope: req.scope,
                     id: req.id,
@@ -230,6 +251,7 @@ impl WikiService for Wiki {
         request: Request<api::EditWikiPageRequest>,
     ) -> Result<Response<api::EditWikiPageResponse>, Status> {
         let deadline = Deadline::of(&request);
+        let caller = caller_common_name(&request);
         let req = request.into_inner();
         let call = Call::start(
             SERVICE,
@@ -237,7 +259,11 @@ impl WikiService for Wiki {
             Kind::Write,
             tel_scope(req.scope.as_ref()),
         );
-        observed(call, one, self.edit(req, deadline)).await
+        observed(call, one, async move {
+            refuse_write("EditWikiPage", caller.as_deref())?;
+            self.edit(req, deadline).await
+        })
+        .await
     }
 
     async fn remove_wiki_page(
@@ -245,6 +271,7 @@ impl WikiService for Wiki {
         request: Request<api::RemoveWikiPageRequest>,
     ) -> Result<Response<api::RemoveWikiPageResponse>, Status> {
         let deadline = Deadline::of(&request);
+        let caller = caller_common_name(&request);
         let req = request.into_inner();
         let call = Call::start(
             SERVICE,
@@ -252,7 +279,11 @@ impl WikiService for Wiki {
             Kind::Write,
             tel_scope(req.scope.as_ref()),
         );
-        observed(call, one, self.remove(req, deadline)).await
+        observed(call, one, async move {
+            refuse_write("RemoveWikiPage", caller.as_deref())?;
+            self.remove(req, deadline).await
+        })
+        .await
     }
 }
 
