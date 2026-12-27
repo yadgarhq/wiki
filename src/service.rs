@@ -22,7 +22,7 @@
 //!   the `CreateWikiPage` path for `write`. Each admits one client leaf
 //!   (`caller`);
 //! - the `write-caller` refusal (yaadgaar #1289): every `WikiService` verb
-//!   refuses `write`'s client leaf before any other check (`caller`).
+//!   refuses `write`'s client leaf before any upstream call (`caller`).
 //!
 //! Every other answer, and every refusal `wiki-db` or `tag` makes, reaches
 //! the caller UNCHANGED, code and message (`forwarded`).

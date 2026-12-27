@@ -14,9 +14,10 @@
 //! could call `CreateWikiPage`, `EditWikiPage` or `RemoveWikiPage` with any
 //! `Scope`, and the seal would never run. The read verbs refuse it too,
 //! because they would leak any owner's pages. [`refuse`] runs first in each
-//! of those handlers, before any other check and before any upstream call.
+//! of those handlers, before any upstream call and before any state change.
 //! A call with no name, or with any other name, passes as before: an install
-//! with `clientAuth` off carries no name, so it needs no staged rollout.
+//! with `clientAuth` off, or a caller that presents no certificate under
+//! `optional`, carries no name, so it needs no staged rollout.
 
 use tonic::Status;
 

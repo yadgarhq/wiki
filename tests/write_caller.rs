@@ -124,6 +124,9 @@ async fn write_caller_is_refused_on_find_wiki_pages() {
         .find_wiki_pages(api::FindWikiPagesRequest {
             scope: req::scope(),
             page_size: 10,
+            // A tag filter, so a refusal placed after the ExpandTags hop
+            // would let that hop reach tag and fail this case.
+            require_tags: req::strings(&["decision"]),
             ..Default::default()
         })
         .await;
