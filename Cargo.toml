@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.100.1"
 license = "Apache-2.0"
-description = "The wiki module's logic service: business rules, no store."
+description = "The wiki module's logic service: the WikiService API over wiki-db, tags through tag, the secret scan and the literal patch, no store."
 
 [dependencies]
 # NO sqlx, NO yadgar-store, and that absence is the design (D4). A logic service
@@ -28,6 +28,7 @@ tonic = { version = "0.14", default-features = false, features = [
   # adds no crate: `ring` has been in the lock file since the dial pin moved.
   "tls-ring",
 ] }
+tonic-prost = "0.14"
 # How this process starts, stops and restarts: ADR-0523's exit-on-change
 # rotation watcher, the SIGTERM drain, and the budget that bounds it. It was
 # three files in this repository and two others, and the copies had begun to
@@ -41,7 +42,7 @@ tonic = { version = "0.14", default-features = false, features = [
 # `ServerTls` now — the one implementation of server TLS and client-certificate
 # verification six servers adopt — so this repository's own copy is deleted.
 # Same tonic major and the same `tls-ring` provider this manifest names above.
-yadgar-lifecycle = { git = "https://github.com/yadgarhq/lifecycle.git", tag = "v0.5.0", features = [
+yadgar-lifecycle = { git = "https://github.com/yadgarhq/lifecycle.git", tag = "v0.5.2", features = [
   "serve-tls",
 ] }
 # The shared instrumentation seam (D67). Pinned by release tag, like every other
@@ -50,8 +51,21 @@ yadgar-lifecycle = { git = "https://github.com/yadgarhq/lifecycle.git", tag = "v
 # Client-side balancing, shared rather than copied. This began life as
 # src/balance.rs here; the gateway needed the identical logic and the invariant
 # is that anything every service needs is implemented once.
-yadgar-dial = { git = "https://github.com/yadgarhq/dial.git", tag = "v0.3.0" }
+yadgar-dial = { git = "https://github.com/yadgarhq/dial.git", tag = "v0.3.1" }
 yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v0.3.0", features = ["grpc"] }
+# Every write's patch guards and the caller fingerprint are SHA-256 (W5,
+# "Edits and the patch"). Already in the lock file through yadgar-lifecycle.
+sha2 = "0.11"
+# THE SHARED SECRET SCANNER (W5; ADR-1672, ADR-1702 QQ6; plans/the-secret-scan-crate.md).
+# The rule set, the scan and the refusal text live there, once for the estate;
+# `src/` holds no rule set of its own. Pinned by a published tag (ADR-0526).
+yadgar-secret-scan = { git = "https://github.com/yadgarhq/secret-scan.git", tag = "v0.0.5" }
+# The facade only, for `yadgar_wiki_secret_scan_refusals_total` (the crate
+# plan's false-positive signal). The binary installs the exporter through
+# yadgar-telemetry; this crate only records.
+metrics = "0.25"
+prost = "0.14"
+prost-types = "0.14"
 tokio = { version = "1", features = [
   "macros",
   "rt-multi-thread",
@@ -64,7 +78,19 @@ thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
+[build-dependencies]
+tonic-prost-build = "0.14"
+
 [dev-dependencies]
+# THE D51 CONTRACT HELPER (tag S7): `TagStub` and
+# `assert_unknown_tag_proposed`. Pinned by a published tag of yadgarhq/tag
+# (ADR-0526), as W5 states. A DEV-dependency only: the binary dials `tag` over
+# the wire and never links its logic tier.
+yadgar-tag-contract = { git = "https://github.com/yadgarhq/tag.git", tag = "v0.1.4" }
+# `fixtures::flagged()` and `fixtures::benign()`: the `FLAGGED` text of the W5
+# refusal tests and the lookalikes that must still be stored. The same pin as
+# the dependency above; the feature is for tests only.
+yadgar-secret-scan = { git = "https://github.com/yadgarhq/secret-scan.git", tag = "v0.0.5", features = ["fixtures"] }
 tokio = { version = "1", features = [
   "macros",
   "rt-multi-thread",
@@ -79,7 +105,7 @@ tokio = { version = "1", features = [
 # binary installs the exporter and `yadgar-lifecycle` owns the gauge.
 metrics = "0.25"
 metrics-util = { version = "0.21", features = ["debugging"] }
-# `tests/service.rs` serves a scripted WikiDbService on loopback and points the
+# `tests/support` serves an in-memory WikiDbService on loopback and points the
 # real handlers at it, so the codec, the trailers and the Status round-trip are
 # exercised rather than stubbed. `TcpListenerStream` is what lets the listener be
 # BOUND before it is served — picking a port and reopening it leaves a window in

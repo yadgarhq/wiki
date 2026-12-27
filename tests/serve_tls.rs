@@ -435,7 +435,7 @@ async fn request(mut channel: Channel) -> Result<u16, String> {
         .version(http::Version::HTTP_2)
         .method("POST")
         .uri(format!(
-            "https://{SERVED_NAME}/yadgar.taskapi.v1.TaskService/Probe"
+            "https://{SERVED_NAME}/yadgar.wikiapi.v1.WikiService/Probe"
         ))
         .header("content-type", "application/grpc")
         .body(tonic::body::Body::empty())

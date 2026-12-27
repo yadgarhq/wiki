@@ -69,8 +69,10 @@ const SERVICE: &str = "wiki";
 // verifying mode reads it. `tests/assembly.rs` asserts all three through
 // `watch_set` below.
 
-/// The CA bundle `wiki-db`'s certificate is verified against, AND the client
-/// certificate this service presents to it.
+/// The CA bundle an upstream's certificate is verified against, AND the client
+/// certificate this service presents to it. One impl serves both upstreams,
+/// `wiki-db` and `tag`: each is an [`UpstreamTls`], and [`watch_set`] folds
+/// both in.
 ///
 /// **BOTH HALVES, and the second one is the load-bearing member.** The client
 /// certificate and its key are read once in `yadgar_dial::TlsOptions::prepare`,
@@ -121,8 +123,9 @@ impl Material for UpstreamTls {
 // ADR-0523-LIBRARY-WATCHED: yadgar_lifecycle::serve_tls::ServerTls
 pub fn watch_set(
     listener: Option<&ServerTls>,
-    upstream: Option<&UpstreamTls>,
+    wiki_db: Option<&UpstreamTls>,
+    tag: Option<&UpstreamTls>,
     config: &Configuration,
 ) -> Inputs {
-    Inputs::of(SERVICE, &[&listener, &upstream, config])
+    Inputs::of(SERVICE, &[&listener, &wiki_db, &tag, config])
 }

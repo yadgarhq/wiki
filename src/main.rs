@@ -1,5 +1,8 @@
 //! Wiring, and one decision worth naming: this service does NOT wait for
-//! `wiki-db` to be reachable before reporting ready.
+//! `wiki-db` or `tag` to be reachable before reporting ready. Both are
+//! dialled lazily (ADR-0532), and an absent one fails the request, not the
+//! boot. The paragraphs below were written for `tag`'s one upstream and hold
+//! for each of `wiki`'s two.
 //!
 //! **THAT SENTENCE WAS FALSE UNTIL `dial` v0.2.0, and the pin move is what made
 //! it true.** The twin's own boot is gated — probe, migrate, then listen (D69) —
@@ -44,11 +47,11 @@
 //!
 //! What makes the absent state visible instead is `yadgar_dial`'s refresh loop,
 //! which logs at ERROR on every tick while a host has NEVER resolved —
-//! distinctly from the warning a blip gets. **That line reaches `kubectl logs`
-//! and nothing else today**: `dial` exports no metric for the never-resolved
-//! state, no chart here ships a `PrometheusRule`, and nothing shipping logs off
-//! the node. So the signal exists and is not yet alertable, which is the part of
-//! the crash loop this change genuinely removes.
+//! distinctly from the warning a blip gets. That line reaches `kubectl logs`,
+//! and `dial` also publishes the state as the gauge
+//! `yadgar_dial::UPSTREAM_NEVER_RESOLVED` (`yadgar_dial_upstream_never_resolved`),
+//! keyed by upstream. No chart here ships a `PrometheusRule` on it yet, so the
+//! signal is scrapeable but not yet alerted on.
 //!
 //! **The TRANSPORT is a different rule again, in BOTH directions, and it fails
 //! boot.** A CA bundle or a serving certificate that is missing, undecodable or
@@ -59,8 +62,10 @@
 //! change exists to remove, so there is no path here that does it.
 
 use yadgar_wiki::rotate;
+use yadgar_wiki::scan::{self, SecretScan};
 use yadgar_wiki::serve;
-use yadgar_wiki::upstream::{self, UpstreamTls, WIKI_DB};
+use yadgar_wiki::service::Wiki;
+use yadgar_wiki::upstream::{self, UpstreamTls, TAG, TAG_TIMEOUT, WIKI_DB, WIKI_DB_TIMEOUT};
 
 /// Boot steps that would not fit here: see the module's own note on why a
 /// binary-only module rather than more of this file.
@@ -138,6 +143,15 @@ fn refusal(error: &dyn std::error::Error) -> String {
     yadgar_telemetry::diagnose::chain(error)
 }
 
+/// A port number from `key`, named on the way out: a bare `?` would print the
+/// parse error alone, which tells an operator neither which variable was wrong
+/// nor what it held.
+fn port(key: &str) -> Result<u16, String> {
+    env_required(key)?
+        .parse()
+        .map_err(|e| format!("{key} is not a port number: {e}"))
+}
+
 /// The process entry point: run the service, and print a refusal as its SENTENCE.
 ///
 /// **NOT `main() -> Result`** (ledger 1258). Rust prints a `main` that returns
@@ -182,263 +196,74 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let limits = serve::limits_from_env().map_err(|e| refusal(&e))?;
     let server = serve::builder(tls.as_ref(), &limits).map_err(|e| refusal(&e))?;
 
-    // The HEADLESS Service name (D23). Resolving it yields every ready pod
-    // address rather than one virtual IP.
+    // THE WIKI-DB HOP. The HEADLESS Service name (D23): resolving it yields
+    // every ready pod address rather than one virtual IP. Every value is NAMED
+    // on the way out, so a refusal tells an operator which variable was wrong.
     let db_host = env_required("WIKI_DB_HOST")?;
-    // NAMED on the way out. A bare `?` here would print the parse error alone —
-    // `invalid digit found in string`, and for the two addresses in `boot`
-    // `invalid socket address syntax` — which tells an operator neither which
-    // variable was wrong nor what it held. (While `main` returned `Result` it
-    // was worse: Debug printed `ParseIntError { kind: InvalidDigit }` and
-    // `AddrParseError(())`.)
-    let db_port: u16 = env_required("WIKI_DB_PORT")?
-        .parse()
-        .map_err(|e| format!("WIKI_DB_PORT is not a port number: {e}"))?;
-
-    // REQUIRED, NO DEFAULT (ADR-0845). `WIKI_DB_TLS_ENABLED` is exactly "1"
-    // (TLS) or "0" (cleartext); absent or anything else refuses the boot. Every
-    // server in the estate serves TLS (ledger 1294), so "0" is the explicit
-    // reverted state, not a fallback: it can be flipped back on its own, and it
-    // logs a warning if a CA bundle is still configured.
-    //
-    // `.to_string()` on the way out. It dates from when `main` returned
-    // `Result` and Rust printed a bare `?` here with Debug, as
-    // `NoCaFile("WIKI_DB")`. `main` prints Display now, so the conversion no
-    // longer changes what the operator reads; it stays as the sentence it
-    // always produced.
+    let db_port = port("WIKI_DB_PORT")?;
+    // REQUIRED, NO DEFAULT (ADR-0845): exactly "1" (TLS) or "0" (cleartext).
     let db_tls = UpstreamTls::from_env(WIKI_DB).map_err(|e| e.to_string())?;
+    // NO COMPILED-IN DEFAULT (ADR-0569, ADR-0925 Q-C1). A CEILING (ADR-1019).
+    let db_ceiling = WIKI_DB_TIMEOUT.from_env().map_err(|e| e.to_string())?;
 
-    // NO COMPILED-IN DEFAULT (ADR-0569, ADR-0925 Q-C1). Read with the rest of the
-    // configuration, before the dial, so an unset, zero or out-of-range value
-    // refuses the boot naming the variable and `wikiDb.requestTimeoutSeconds`.
-    let request_timeout = upstream::request_timeout_from_env().map_err(|e| e.to_string())?;
+    // THE TAG HOP (D51), read the same way.
+    let tag_host = env_required("TAG_HOST")?;
+    let tag_port = port("TAG_PORT")?;
+    let tag_tls = UpstreamTls::from_env(TAG).map_err(|e| e.to_string())?;
+    let tag_ceiling = TAG_TIMEOUT.from_env().map_err(|e| e.to_string())?;
+
+    // THE SECRET SCAN (W5; ADR-1672). Its deadline has no compiled-in default
+    // (ADR-0569), and the scanner is built here, once: a rule that does not
+    // compile is a permanent gap, so it refuses the boot (D69).
+    let scan_deadline = scan::deadline_from_env()?;
+    let secret_scan = SecretScan::new(scan_deadline)
+        .map_err(|e| format!("the secret scanner could not be built: {e}"))?;
 
     // STEP 2A OF THE ROTATION-KNOB CUT-OVER (ADR-0569, ADR-0570). The document
     // `yadgarhq/config` renders into the `shared` ConfigMap, mounted at
     // `/etc/yadgar/config/shared/shared.yaml`. There is no compiled-in default
-    // behind it any more: an absent, empty, or half-written document refuses the
-    // boot and names the file. The chart still sets TLS_ROTATION_POLL_SECS and
-    // TLS_ROTATION_SPLAY_MAX_SECS — this binary no longer reads either, but they
-    // stay so a rollout that lands this chart before this binary's digest still
-    // resolves a schedule on the old one. The runbook is `yadgarhq/deploy`'s
-    // MIGRATION_NOTES.md, steps 2a and 2b — NOT this repository's, which has no
-    // such section.
+    // behind it: an absent, empty, or half-written document refuses the boot
+    // and names the file.
     let config = rotate::Configuration::mounted();
 
     // THE WATCH SET, ASSEMBLED FROM THE RESOLVED CONFIGURATION AND BEFORE THE
-    // DIAL (ADR-0523). The baseline is the bytes each file held when this
-    // process read them, and every entry is hashed as `watch_set` folds it —
-    // deferring the first reading to the watcher's first poll would put the rest
-    // of boot inside a window where a kubelet swap quietly becomes the baseline,
-    // and the real rotation would never be noticed.
-    //
-    // THE MOUNTED DOCUMENT JOINS THE SAME SET, as a third `Material` — an
-    // operator editing `shared.yaml` now restarts this pod exactly as editing a
-    // certificate would.
-    //
-    // ONE CALL, AND THE SAME ONE A TEST MAKES. This used to be two builder calls
-    // forty lines apart in this function, where nothing could reach them: no
-    // test spawned this binary then, so deleting either compiled and passed
-    // everything. The list lives in `rotate::watch_set` now and
-    // `tests/assembly.rs` calls it.
-    let watch_inputs = rotate::watch_set(tls.as_ref(), db_tls.as_ref(), &config);
+    // DIALS (ADR-0523): the listener's identity, BOTH upstreams' CA bundles and
+    // client identities, and the mounted document. One call, the same one
+    // `tests/assembly.rs` makes.
+    let watch_inputs = rotate::watch_set(tls.as_ref(), db_tls.as_ref(), tag_tls.as_ref(), &config);
 
-    // READ FROM THE SAME DOCUMENT THE WATCH SET JUST JOINED, whether or not any
-    // TLS is configured. A value the document names and this binary cannot use
-    // is a mistake to refuse, not one to paper over with a default nobody
-    // chose — and refusing it here means it is refused on a cleartext
-    // deployment too, which is where it would otherwise sit unnoticed until the
-    // cut-over.
+    // A value the document names and this binary cannot use is refused here,
+    // on a cleartext deployment too.
     let schedule = config.schedule().map_err(|e| e.to_string())?;
-    let channel = upstream::connect(&db_host, db_port, db_tls.as_ref(), request_timeout)
+
+    // `refusal` rather than `to_string()` (ledger 733, ledger 740): see its
+    // own doc comment. Both dials are lazy (ADR-0532): an upstream that has not
+    // appeared yet fails requests, not the boot.
+    let db_channel = upstream::connect(&db_host, db_port, db_tls.as_ref(), db_ceiling)
         .await
-        // `refusal` rather than `to_string()` (ledger 733, ledger 740): see its
-        // own doc comment for why this is the one site in this file that takes
-        // the chain walk. `BalanceError`'s other messages are already complete
-        // paragraphs explaining that an empty bundle trusts nobody and that a
-        // missing one is not a reason to connect in cleartext — `Tls` is not
-        // one of them.
+        .map_err(|e| refusal(&e))?;
+    let tag_channel = upstream::connect(&tag_host, tag_port, tag_tls.as_ref(), tag_ceiling)
+        .await
         .map_err(|e| refusal(&e))?;
     tracing::info!(
         reresolve_secs = yadgar_dial::reresolve_interval().as_secs(),
-        tls = db_tls.is_some(),
-        request_timeout_secs = request_timeout.as_secs(),
-        "connected to wiki-db"
+        wiki_db_tls = db_tls.is_some(),
+        wiki_db_ceiling_secs = db_ceiling.as_secs(),
+        tag_tls = tag_tls.is_some(),
+        tag_ceiling_secs = tag_ceiling.as_secs(),
+        secret_scan_deadline_ms = scan_deadline.as_millis(),
+        "connected to wiki-db and tag"
+    );
+    let wiki = Wiki::new(
+        db_channel,
+        db_ceiling,
+        tag_channel,
+        tag_ceiling,
+        secret_scan,
     );
 
-    boot::serve_until_drained(server, tls, channel, watch_inputs, schedule).await
+    boot::serve_until_drained(server, tls, wiki, watch_inputs, schedule).await
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{env_required, refusal};
-
-    // Each test owns a UNIQUE key. `std::env` is process-global and `cargo test`
-    // runs these on threads of one process, so tests sharing a variable name
-    // would pass or fail depending on scheduling.
-
-    /// The case a naive test omits, and the only one that proves the value is
-    /// USED. A test that merely asserts "boot succeeds" passes just as happily
-    /// with a compiled-in default still in place behind the read.
-    #[test]
-    fn a_set_value_is_returned_verbatim() {
-        std::env::set_var("YADGAR_TEST_REQUIRED_PRESENT", "0.0.0.0:8080");
-        assert_eq!(
-            env_required("YADGAR_TEST_REQUIRED_PRESENT").as_deref(),
-            Ok("0.0.0.0:8080")
-        );
-    }
-
-    #[test]
-    fn an_absent_knob_refuses_and_names_itself() {
-        std::env::remove_var("YADGAR_TEST_REQUIRED_ABSENT");
-        let err = env_required("YADGAR_TEST_REQUIRED_ABSENT").unwrap_err();
-        assert!(
-            err.contains("YADGAR_TEST_REQUIRED_ABSENT"),
-            "the refusal must name the knob, got: {err}"
-        );
-        assert!(err.contains("NOT SET"), "got: {err}");
-    }
-
-    /// **THE CASE THAT DISCRIMINATES.** Helm renders an unset value as `""`, so
-    /// a nulled chart value arrives here as set-but-empty rather than as absent.
-    /// An implementation that collapses the two into one branch is the defect
-    /// this estate found three separate times in one week, so the messages are
-    /// asserted to DIFFER rather than merely to exist.
-    #[test]
-    fn an_empty_knob_refuses_with_its_own_message() {
-        std::env::set_var("YADGAR_TEST_REQUIRED_EMPTY", "");
-        std::env::remove_var("YADGAR_TEST_REQUIRED_EMPTY_ABSENT");
-        let empty = env_required("YADGAR_TEST_REQUIRED_EMPTY").unwrap_err();
-        let absent = env_required("YADGAR_TEST_REQUIRED_EMPTY_ABSENT").unwrap_err();
-        assert!(empty.contains("set but EMPTY"), "got: {empty}");
-        assert!(
-            empty.replace("YADGAR_TEST_REQUIRED_EMPTY", "K")
-                != absent.replace("YADGAR_TEST_REQUIRED_EMPTY_ABSENT", "K"),
-            "empty and absent must not share one message"
-        );
-    }
-
-    /// THE ONE THING LEDGER 733/740 IS ABOUT, against the REAL error rather
-    /// than a fixture that could be shaped to pass.
-    ///
-    /// `tonic::transport::Error`'s whole `Display` is the two words `transport
-    /// error`, and `BalanceError::Tls` interpolates exactly that — so the
-    /// sentence `main` used to print for an unusable transport was `TLS could
-    /// not be configured: transport error`, which names no file, no key and no
-    /// reason. What went wrong sits one layer BELOW tonic's error and is
-    /// reachable only by walking `source()`.
-    ///
-    /// **BOTH RENDERINGS ARE ASSERTED, and the negative one is the point.** A
-    /// test that only checked `refusal` contains the reason would pass against
-    /// a `to_string()` that happened to carry it; asserting that `to_string()`
-    /// does NOT is what shows the layer is genuinely lost, which is the
-    /// finding rather than a matched absence.
-    ///
-    /// MUTATION: replace `refusal`'s body with `error.to_string()` and this
-    /// fails.
-    ///
-    /// The error is produced by `yadgar_wiki::upstream::connect` — the same
-    /// call `main` makes — given a bundle that is a real authority and a
-    /// verification domain `rustls::ServerName` refuses. No dial is involved:
-    /// the domain is rejected while `yadgar_dial::connect_tls` builds the
-    /// tonic endpoint, before anything is resolved.
-    #[tokio::test]
-    async fn a_refusal_carries_the_layer_below_transport_error() {
-        let ca = MintedCa::new();
-        let tls = upstream_tls(ca.path(), "not a server name");
-
-        let error = yadgar_wiki::upstream::connect(
-            "wiki-db",
-            50051,
-            Some(&tls),
-            std::time::Duration::from_secs(30),
-        )
-        .await
-        .expect_err("a domain rustls cannot parse must refuse before any dial");
-
-        assert!(
-            refusal(&error).contains("invalid dns name"),
-            "the refusal must carry the layer below tonic's `transport error`; got: {:?}",
-            refusal(&error)
-        );
-        assert!(
-            !error.to_string().contains("invalid dns name"),
-            "if the head already carried the reason there would be nothing to walk \
-             for, and this test would be certifying itself; got: {:?}",
-            error.to_string()
-        );
-    }
-
-    /// `UpstreamTls` assembled the way a DEPLOYMENT assembles it — through
-    /// `from_lookup` over the `WIKI_DB_TLS_*` names — rather than by hand, so
-    /// the test cannot configure a shape `main` could never produce.
-    fn upstream_tls(ca_file: &std::path::Path, domain: &str) -> yadgar_wiki::upstream::UpstreamTls {
-        let vars = [
-            ("WIKI_DB_TLS_ENABLED".to_string(), "1".to_string()),
-            (
-                "WIKI_DB_TLS_CA_FILE".to_string(),
-                ca_file.display().to_string(),
-            ),
-            ("WIKI_DB_TLS_DOMAIN".to_string(), domain.to_string()),
-        ];
-        yadgar_wiki::upstream::UpstreamTls::from_lookup(yadgar_wiki::upstream::WIKI_DB, |key| {
-            vars.iter()
-                .find(|(k, _)| k == key)
-                .map(|(_, v)| v.to_string())
-        })
-        .expect("a flag, a bundle and a domain are a valid configuration")
-        .expect("the flag is set, so TLS is on")
-    }
-
-    /// A CA bundle that is a REAL authority, minted per run and deleted after.
-    ///
-    /// It has to be real: an empty or unparsable bundle is refused by
-    /// `TlsOptions::prepare` BEFORE the endpoint is built, so it would produce
-    /// `CaEmpty` and never reach the variant under test. Minted rather than
-    /// checked in, for the reason every other rig in this repository gives — a
-    /// fixture key in the repository is a secret in the repository.
-    ///
-    /// The name carries a COUNTER as well as the pid: `cargo test` runs these
-    /// on threads of one process, and a clock is a timestamp rather than a
-    /// nonce (ledger 706, 710, 729).
-    struct MintedCa(std::path::PathBuf);
-
-    impl MintedCa {
-        fn new() -> Self {
-            use rcgen::{
-                BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair,
-                KeyUsagePurpose,
-            };
-            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-            let key = KeyPair::generate().expect("a key pair");
-            let mut params = CertificateParams::new(Vec::<String>::new()).expect("parameters");
-            params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-            params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-            params.distinguished_name.push(
-                DnType::CommonName,
-                "yadgar-wiki boot-refusal test authority",
-            );
-            let ca = CertifiedIssuer::self_signed(params, key).expect("a self-signed authority");
-
-            let path = std::env::temp_dir().join(format!(
-                "yadgar-wiki-refusal-{}-{}.pem",
-                std::process::id(),
-                SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            ));
-            std::fs::write(&path, ca.pem()).expect("the bundle must be written");
-            Self(path)
-        }
-
-        fn path(&self) -> &std::path::Path {
-            &self.0
-        }
-    }
-
-    impl Drop for MintedCa {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
-}
+mod tests;

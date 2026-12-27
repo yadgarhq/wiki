@@ -1,4 +1,5 @@
-//! Connecting to `wiki-db`, this module's twin.
+//! Connecting to this module's two upstreams: `wiki-db`, its twin, and `tag`
+//! (D51), which resolves every tagged write and names every read's tag ids.
 //!
 //! Kept separate from [`yadgar_dial`] deliberately: the crate is the generic
 //! channel-balancing mechanism (D23) — it knows about `SocketAddr`s and DNS, and
@@ -83,9 +84,13 @@ use yadgar_dial::{BalanceError, RequestTimeoutError, TlsOptions};
 ///
 /// Built from a PREFIX rather than written out five times, so the naming stays
 /// mechanical: `<PREFIX>_TLS_ENABLED`, `<PREFIX>_TLS_CA_FILE`, `<PREFIX>_TLS_DOMAIN`,
-/// `<PREFIX>_TLS_CLIENT_CERT_FILE` and `<PREFIX>_TLS_CLIENT_KEY_FILE`. This service has one upstream, `WIKI_DB`; the gateway
-/// has two, and uses the identical shape for both.
+/// `<PREFIX>_TLS_CLIENT_CERT_FILE` and `<PREFIX>_TLS_CLIENT_KEY_FILE`. This
+/// service has two upstreams, [`WIKI_DB`] and [`TAG`], and uses the identical
+/// shape for both, as the gateway does.
 pub const WIKI_DB: &str = "WIKI_DB";
+
+/// The prefix of the `tag` hop's variables (D51).
+pub const TAG: &str = "TAG";
 
 /// What a deployment got wrong about the transport, before anything is dialled.
 #[derive(Debug, thiserror::Error)]
@@ -95,7 +100,8 @@ pub enum TlsConfigError {
          compiled-in default, so this service cannot guess whether to dial over TLS: leaving \
          it unset or empty is refused exactly like any other value outside the two it accepts. \
          Write \"1\" to dial over TLS or \"0\" to dial in cleartext. The chart renders this \
-         from `wikiDb.tls.enabled`."
+         from the upstream's `tls.enabled`: `wikiDb.tls.enabled` for WIKI_DB, \
+         `tag.tls.enabled` for TAG."
     )]
     EnabledNotBoolean(&'static str, String),
 
@@ -338,30 +344,48 @@ pub async fn connect(
     }
 }
 
-/// The environment variable that bounds how long one request to `wiki-db` may wait
-/// for a peer that is connected and never replies (ADR-0925 Q-C1).
-pub const REQUEST_TIMEOUT: &str = "WIKI_DB_REQUEST_TIMEOUT_SECONDS";
-
-/// The chart key that renders [`REQUEST_TIMEOUT`]. Named, not derived, for the
-/// reason [`CHART_KEY`] is.
-pub const REQUEST_TIMEOUT_CHART_KEY: &str = "wikiDb.requestTimeoutSeconds";
-
-/// The request timeout for the `wiki-db` hop, read through `lookup`.
-///
-/// **NO COMPILED-IN DEFAULT (ADR-0569, ADR-0925 Q-C1).** `yadgar_dial` refuses
-/// an unset or empty value, a non-integer, and anything outside
-/// [`yadgar_dial::min_request_timeout`]..=[`yadgar_dial::max_request_timeout`],
-/// each refusal naming [`REQUEST_TIMEOUT`] and [`REQUEST_TIMEOUT_CHART_KEY`].
-/// The chart's default of 30 lives in `chart/values.yaml`, not here.
-pub fn request_timeout_from_lookup(
-    lookup: impl Fn(&str) -> Option<String>,
-) -> Result<Duration, RequestTimeoutError> {
-    yadgar_dial::request_timeout_from_lookup(lookup, REQUEST_TIMEOUT, REQUEST_TIMEOUT_CHART_KEY)
+/// One upstream's request ceiling: the variable it is read from and the chart
+/// key that renders it, so every refusal names both (ADR-0569).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ceiling {
+    pub variable: &'static str,
+    pub chart_key: &'static str,
 }
 
-/// [`request_timeout_from_lookup`] over the process environment.
-pub fn request_timeout_from_env() -> Result<Duration, RequestTimeoutError> {
-    request_timeout_from_lookup(|key| std::env::var(key).ok())
+/// How long one request to `wiki-db` may wait for a peer that is connected
+/// and never replies (ADR-0925 Q-C1). A CEILING (ADR-1019): each call takes the
+/// lesser of it and the caller's remaining time.
+pub const WIKI_DB_TIMEOUT: Ceiling = Ceiling {
+    variable: "WIKI_DB_REQUEST_TIMEOUT_SECONDS",
+    chart_key: "wikiDb.requestTimeoutSeconds",
+};
+
+/// The same, for the `tag` hop. The chart default sits above tag's own hop to
+/// tag-db (plans/the-wiki-module.md, "Request bounds").
+pub const TAG_TIMEOUT: Ceiling = Ceiling {
+    variable: "TAG_REQUEST_TIMEOUT_SECONDS",
+    chart_key: "tag.requestTimeoutSeconds",
+};
+
+impl Ceiling {
+    /// The ceiling, read through `lookup`.
+    ///
+    /// **NO COMPILED-IN DEFAULT (ADR-0569, ADR-0925 Q-C1).** `yadgar_dial`
+    /// refuses an unset or empty value, a non-integer, and anything outside
+    /// [`yadgar_dial::min_request_timeout`]..=[`yadgar_dial::max_request_timeout`],
+    /// each refusal naming the variable and the chart key. The chart's
+    /// defaults live in `chart/values.yaml`, not here.
+    pub fn from_lookup(
+        self,
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> Result<Duration, RequestTimeoutError> {
+        yadgar_dial::request_timeout_from_lookup(lookup, self.variable, self.chart_key)
+    }
+
+    /// [`Ceiling::from_lookup`] over the process environment.
+    pub fn from_env(self) -> Result<Duration, RequestTimeoutError> {
+        self.from_lookup(|key| std::env::var(key).ok())
+    }
 }
 
 #[cfg(test)]

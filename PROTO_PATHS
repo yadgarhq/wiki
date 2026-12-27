@@ -1,10 +1,13 @@
-# What this module vendors from yadgarhq/proto (D70). `make proto` exports these
-# packages at the tag in PROTO_VERSION; CI runs the same export and fails on any
-# difference.
+# What this module vendors from yadgarhq/proto (D70). buf closes the import graph
+# itself, so listing wikiapi also brings yadgar/wiki/v1, yadgar/tag/v1 and
+# yadgar/common/v1.
 #
-# THE WIKI VENDORS ONLY yadgar/common/v1, and generates nothing from it: it
-# has no build.rs. The file is here for two reasons. It is the line a module
-# extends with its own package (then copy build.rs from yadgarhq/task or
-# task-db). And the shared CI installs protoc only when PROTO_VERSION exists,
-# while yadgar-telemetry's build script needs protoc.
+# yadgar/wiki/v1 and yadgar/tagapi/v1 are listed explicitly as well, as the
+# plan names them (W5): this service is a CLIENT of WikiDbService and of
+# TagService, so it needs both service definitions, not only the messages the
+# API references.
 yadgar/common/v1
+yadgar/tag/v1
+yadgar/tagapi/v1
+yadgar/wiki/v1
+yadgar/wikiapi/v1

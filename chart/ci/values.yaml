@@ -34,3 +34,11 @@ tls:
 wikiDb:
   tls:
     enabled: true
+tag:
+  tls:
+    enabled: true
+# networkPolicy.clients (W5): the gateway, `wiki`'s one caller today. Stated
+# here as well as in `chart/values.yaml`, so every offline render a shared
+# gate makes admits the same caller the shipped default admits.
+networkPolicy:
+  clients: [gateway]

@@ -156,12 +156,12 @@ fn a_bind_failure_names_the_listen_address() {
     vars.retain(|(k, _)| *k != "LISTEN");
     vars.push(("LISTEN", listen.as_str()));
 
-    let mut booted = Booted::start(&vars);
+    let mut wiki = Booted::start(&vars);
     // Fires regardless of whether the real bind that follows succeeds — see
     // `serve_until_drained`, which logs it before spawning the server task.
-    booted.wait_until_listening();
-    let status = booted.wait_for_exit("on its own after the bind failed", MARGIN);
-    let seen = booted.seen().join("\n");
+    wiki.wait_until_listening();
+    let status = wiki.wait_for_exit("on its own after the bind failed", MARGIN);
+    let seen = wiki.seen().join("\n");
     drop(holder);
 
     let line = refusal_line(status, &seen);
@@ -237,5 +237,61 @@ fn an_absent_server_limit_is_refused_naming_the_variable_and_the_chart_key() {
             line.contains(&format!("`{chart}`")),
             "{var}: the refusal must name the chart value {chart}: {line}"
         );
+    }
+}
+
+/// W5: with any one of the six upstream variables unset, `wiki` refuses to
+/// boot with an error that names THAT variable. Every other variable is set
+/// validly, so the refusal is the one under test and not an earlier one. All
+/// six are read before `shared.yaml`, so no mount namespace.
+#[test]
+fn each_unset_upstream_variable_refuses_the_boot_by_name() {
+    for var in [
+        "WIKI_DB_HOST",
+        "WIKI_DB_PORT",
+        "WIKI_DB_REQUEST_TIMEOUT_SECONDS",
+        "TAG_HOST",
+        "TAG_PORT",
+        "TAG_REQUEST_TIMEOUT_SECONDS",
+    ] {
+        let mut vars = cleartext_env();
+        vars.retain(|(k, _)| *k != var);
+        let line = refusal_without_mounts(&vars);
+        assert!(
+            line.contains(var),
+            "{var}: the refusal must name the variable: {line}"
+        );
+    }
+}
+
+/// W5: `TAG_REQUEST_TIMEOUT_SECONDS=13` refuses the boot (dial's floor is 14),
+/// naming the variable and `tag.requestTimeoutSeconds`.
+#[test]
+fn a_tag_ceiling_of_thirteen_refuses_the_boot() {
+    let mut vars = cleartext_env();
+    vars.retain(|(k, _)| *k != "TAG_REQUEST_TIMEOUT_SECONDS");
+    vars.push(("TAG_REQUEST_TIMEOUT_SECONDS", "13"));
+    let line = refusal_without_mounts(&vars);
+    assert!(line.contains("TAG_REQUEST_TIMEOUT_SECONDS"), "{line}");
+    assert!(line.contains("tag.requestTimeoutSeconds"), "{line}");
+}
+
+/// W5 (the secret-scan crate plan, "Bounds"): `WIKI_SECRET_SCAN_DEADLINE_MS` unset, empty, zero or not a number
+/// refuses the boot, naming the variable and `secretScan.deadlineMs`. It has
+/// no compiled-in default (ADR-0569). It is read before `shared.yaml`.
+#[test]
+fn a_missing_or_bad_secret_scan_deadline_refuses_the_boot() {
+    for value in [None, Some(""), Some("0"), Some("1s")] {
+        let mut vars = cleartext_env();
+        vars.retain(|(k, _)| *k != "WIKI_SECRET_SCAN_DEADLINE_MS");
+        if let Some(value) = value {
+            vars.push(("WIKI_SECRET_SCAN_DEADLINE_MS", value));
+        }
+        let line = refusal_without_mounts(&vars);
+        assert!(
+            line.contains("WIKI_SECRET_SCAN_DEADLINE_MS"),
+            "{value:?}: {line}"
+        );
+        assert!(line.contains("secretScan.deadlineMs"), "{value:?}: {line}");
     }
 }

@@ -17,10 +17,11 @@
 
 use std::net::SocketAddr;
 
-use tonic::transport::{Channel, Server};
+use tonic::transport::Server;
 use yadgar_lifecycle::{drain_within, shutdown, Drain, DRAIN_BUDGET};
 use yadgar_wiki::rotate::{self, Inputs, Schedule};
 use yadgar_wiki::serve::{ClientAuth, ServerTls};
+use yadgar_wiki::service::Wiki;
 
 use crate::{env_required, refusal};
 
@@ -59,7 +60,7 @@ pub fn install_logging() {
 pub async fn serve_until_drained(
     mut server: Server,
     tls: Option<ServerTls>,
-    channel: Channel,
+    wiki: Wiki,
     watch_inputs: Inputs,
     schedule: Schedule,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -67,7 +68,7 @@ pub async fn serve_until_drained(
     // installs one picks the backend for every service linking it. A failure here
     // is logged and ignored: a service that cannot export metrics should still
     // serve traffic, which is D67's rule applied to the metrics path too.
-    // Named on the way out, for the reason given on WIKI_DB_PORT above.
+    // Named on the way out, for the reason `port` in `main.rs` gives.
     let metrics_addr: SocketAddr = env_required("METRICS_LISTEN")?
         .parse()
         .map_err(|e| format!("METRICS_LISTEN is not a host:port address: {e}"))?;
@@ -79,7 +80,7 @@ pub async fn serve_until_drained(
     // recorder is a value nobody ever sees.
     watch_inputs.export_not_after();
 
-    // Named on the way out, for the reason given on WIKI_DB_PORT above.
+    // Named on the way out, for the reason `port` in `main.rs` gives.
     let addr: SocketAddr = env_required("LISTEN")?
         .parse()
         .map_err(|e| format!("LISTEN is not a host:port address: {e}"))?;
@@ -109,17 +110,12 @@ pub async fn serve_until_drained(
     // and a budget's clock must start when shutdown is REQUESTED. A `timeout`
     // around the serving future itself would bound the server's whole life
     // instead, and end the process one budget after boot, on every boot.
-    // THE MODULE'S SERVICES GO HERE. The wiki serves no RPC: it has no
-    // proto yet. Add each generated server to `routes` (for example
-    // `routes.add_service(FooServiceServer::new(Foo::new(channel)))`) and hand
-    // it `channel`, the balanced channel to the `-db` twin. Until then the
-    // channel is held for the life of the server and dropped after the drain.
-    let routes = tonic::service::Routes::default();
-
     let (ask_to_stop, stop_requested) = tokio::sync::oneshot::channel();
-    let serving = tokio::spawn(server.add_routes(routes).serve_with_shutdown(addr, async {
-        let _ = stop_requested.await;
-    }));
+    let serving = tokio::spawn(
+        yadgar_wiki::service::routes(&mut server, wiki).serve_with_shutdown(addr, async {
+            let _ = stop_requested.await;
+        }),
+    );
     let stop = async {
         tokio::select! {
             () = signals => {}
@@ -148,6 +144,5 @@ pub async fn serve_until_drained(
         ),
     }
 
-    drop(channel);
     Ok(())
 }

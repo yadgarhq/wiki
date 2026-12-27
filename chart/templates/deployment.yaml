@@ -74,7 +74,7 @@ spec:
       # cannot be granted a permission without granting it to all of them.
       serviceAccountName: {{ .Chart.Name }}
       # NO SERVICE ACCOUNT TOKEN IN THIS POD. This binary calls no Kubernetes
-      # API: it serves gRPC, dials `wiki-db`, and reads its configuration from
+      # API: it serves gRPC, dials `wiki-db` and `tag`, and reads its configuration from
       # environment variables and mounted files. Mounting a token it does not
       # use hands a credential to anything that reaches the filesystem.
       #
@@ -196,9 +196,26 @@ spec:
             # NO COMPILED-IN DEFAULT (ADR-0569, ADR-0925 Q-C1): the binary refuses
             # an unset value, so this renders from `wikiDb.requestTimeoutSeconds`
             # unconditionally. Bounded 14..=59 in `values.schema.json`; default 14
-            # (ADR-1006: below the gateway's 16 for this hop).
+            # (ADR-1006: below the gateway's 16 for its hop to wiki).
             - name: WIKI_DB_REQUEST_TIMEOUT_SECONDS
               value: {{ .Values.wikiDb.requestTimeoutSeconds | quote }}
+            # THE HOP TO tag (D51): ResolveTags on a tagged write, BatchGetTags
+            # on a read, ExpandTags on a find. Same shape as the wiki-db hop above, and the
+            # same rules: no compiled-in default for any of these (ADR-0569).
+            # Bounded 14..=59 in `values.schema.json`; default 15, above tag's
+            # own hop to tag-db (plans/the-wiki-module.md, "Request bounds").
+            - name: TAG_HOST
+              value: {{ .Values.tag.host | quote }}
+            - name: TAG_PORT
+              value: {{ .Values.tag.port | int64 | quote }}
+            - name: TAG_REQUEST_TIMEOUT_SECONDS
+              value: {{ .Values.tag.requestTimeoutSeconds | quote }}
+            # THE SECRET SCAN'S OWN DEADLINE (W5), in milliseconds. No
+            # compiled-in default (ADR-0569): rendered unconditionally, and the
+            # binary refuses an absent one. Bounded 1..=59000 in
+            # `values.schema.json`; default 1000.
+            - name: WIKI_SECRET_SCAN_DEADLINE_MS
+              value: {{ .Values.secretScan.deadlineMs | int64 | quote }}
             # STATED HERE BECAUSE THE BINARY NO LONGER CARRIES A DEFAULT
             # (ADR-0569). Both used to fall back to a compiled-in value when
             # unset; that fallback is gone, so a value it renders nowhere is a
@@ -277,6 +294,26 @@ spec:
             # dials pod addresses.
             - name: WIKI_DB_TLS_DOMAIN
               value: {{ .Values.wikiDb.tls.domain | quote }}
+            {{- end }}
+            # THE HOP TO tag, rendered exactly as WIKI_DB_TLS_* above and for
+            # the same reasons: TAG_TLS_ENABLED unconditionally (ADR-0845), the
+            # CA as a PATH (D80), the client identity only when a Secret is
+            # named, the domain only when it is not `tag.host`.
+            - name: TAG_TLS_ENABLED
+              value: {{ ternary "1" "0" (and (kindIs "map" .Values.tag) (kindIs "map" .Values.tag.tls) .Values.tag.tls.enabled) | quote }}
+            {{- if and (kindIs "map" .Values.tag) (kindIs "map" .Values.tag.tls) .Values.tag.tls.enabled }}
+            - name: TAG_TLS_CA_FILE
+              value: /var/run/config/tag-ca/ca.pem
+            {{- end }}
+            {{- if and (kindIs "map" .Values.tag) (kindIs "map" .Values.tag.tls) .Values.tag.tls.enabled .Values.tag.tls.clientCertSecret }}
+            - name: TAG_TLS_CLIENT_CERT_FILE
+              value: /var/run/secrets/tag-client-cert/client.crt
+            - name: TAG_TLS_CLIENT_KEY_FILE
+              value: /var/run/secrets/tag-client-cert/client.key
+            {{- end }}
+            {{- if and (kindIs "map" .Values.tag) (kindIs "map" .Values.tag.tls) .Values.tag.tls.domain }}
+            - name: TAG_TLS_DOMAIN
+              value: {{ .Values.tag.tls.domain | quote }}
             {{- end }}
             # THE OTHER DIRECTION: what a caller reaching THIS service gets.
             #
@@ -516,6 +553,19 @@ spec:
               mountPath: /var/run/secrets/client-cert
               readOnly: true
             {{- end }}
+            {{- if and (kindIs "map" .Values.tag) (kindIs "map" .Values.tag.tls) .Values.tag.tls.enabled }}
+            # A DIRECTORY MOUNT, never subPath, as `wiki-db-ca` above.
+            - name: tag-ca
+              mountPath: /var/run/config/tag-ca
+              readOnly: true
+            {{- end }}
+            {{- if and (kindIs "map" .Values.tag) (kindIs "map" .Values.tag.tls) .Values.tag.tls.enabled .Values.tag.tls.clientCertSecret }}
+            # A DIRECTORY MOUNT, never subPath, as `client-cert` above: an
+            # expired client leaf STOPS the hop to tag (ADR-0516).
+            - name: tag-client-cert
+              mountPath: /var/run/secrets/tag-client-cert
+              readOnly: true
+            {{- end }}
             {{- if and (kindIs "map" .Values.tls) .Values.tls.enabled }}
             # A DIRECTORY MOUNT for the same reason, and here it matters more: a
             # frozen serving certificate EXPIRES, and every caller starts
@@ -584,6 +634,30 @@ spec:
               - key: {{ required "wikiDb.tls.clientCertSecretKey names the key inside wikiDb.tls.clientCertSecret that holds the client certificate and must be set whenever wikiDb.tls.clientCertSecret is; see the chart's values.yaml" .Values.wikiDb.tls.clientCertSecretKey | quote }}
                 path: client.crt
               - key: {{ required "wikiDb.tls.clientKeySecretKey names the key inside wikiDb.tls.clientCertSecret that holds the client private key and must be set whenever wikiDb.tls.clientCertSecret is; see the chart's values.yaml" .Values.wikiDb.tls.clientKeySecretKey | quote }}
+                path: client.key
+        {{- end }}
+        {{- if and (kindIs "map" .Values.tag) (kindIs "map" .Values.tag.tls) .Values.tag.tls.enabled }}
+        # The same shape as `wiki-db-ca` above: optional (the binary names
+        # the missing path), one key, renamed to the `ca.pem` TAG_TLS_CA_FILE
+        # names.
+        - name: tag-ca
+          secret:
+            secretName: {{ required "tag.tls.caSecret holds the CA bundle tag is verified against and must be set whenever tag.tls.enabled is; see the chart's values.yaml" .Values.tag.tls.caSecret }}
+            optional: true
+            items:
+              - key: {{ required "tag.tls.caSecretKey names the key inside tag.tls.caSecret that holds the CA bundle and must be set whenever tag.tls.enabled is; see the chart's values.yaml" .Values.tag.tls.caSecretKey | quote }}
+                path: ca.pem
+        {{- end }}
+        {{- if and (kindIs "map" .Values.tag) (kindIs "map" .Values.tag.tls) .Values.tag.tls.enabled .Values.tag.tls.clientCertSecret }}
+        # The same shape as `client-cert` above: optional, both keys.
+        - name: tag-client-cert
+          secret:
+            secretName: {{ .Values.tag.tls.clientCertSecret }}
+            optional: true
+            items:
+              - key: {{ required "tag.tls.clientCertSecretKey names the key inside tag.tls.clientCertSecret that holds the client certificate and must be set whenever tag.tls.clientCertSecret is; see the chart's values.yaml" .Values.tag.tls.clientCertSecretKey | quote }}
+                path: client.crt
+              - key: {{ required "tag.tls.clientKeySecretKey names the key inside tag.tls.clientCertSecret that holds the client private key and must be set whenever tag.tls.clientCertSecret is; see the chart's values.yaml" .Values.tag.tls.clientKeySecretKey | quote }}
                 path: client.key
         {{- end }}
         {{- if and (kindIs "map" .Values.tls) .Values.tls.enabled }}

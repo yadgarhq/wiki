@@ -45,8 +45,8 @@ fn field(line: &str, key: &str) -> String {
 
 #[test]
 fn a_cleartext_listener_reports_client_auth_off() {
-    let mut booted = Booted::start(&cleartext_env());
-    let line = booted.wait_for_line("the \"wiki listening\" line", BOOT_DEADLINE, |l| {
+    let mut wiki = Booted::start(&cleartext_env());
+    let line = wiki.wait_for_line("the \"wiki listening\" line", BOOT_DEADLINE, |l| {
         l.contains("\"wiki listening\"")
     });
     assert_eq!(field(&line, "client_auth"), "off");
@@ -160,8 +160,8 @@ fn a_verifying_listener_reports_its_own_mode() {
         ("LISTEN_TLS_CLIENT_CA_FILE", ca_path.as_str()),
     ]);
 
-    let mut booted = Booted::start(&vars);
-    let line = booted.wait_for_line("the \"wiki listening\" line", BOOT_DEADLINE, |l| {
+    let mut wiki = Booted::start(&vars);
+    let line = wiki.wait_for_line("the \"wiki listening\" line", BOOT_DEADLINE, |l| {
         l.contains("\"wiki listening\"")
     });
     assert_eq!(field(&line, "client_auth"), "optional");
