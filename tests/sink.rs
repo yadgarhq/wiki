@@ -210,6 +210,84 @@ async fn a_sealed_payload_that_does_not_decode_is_refused_with_no_upstream_call(
     assert!(p.stub.calls().is_empty());
 }
 
+/// The seal counter after `body` runs on a fresh current-thread runtime under
+/// a local recorder.
+fn seal_refusals_counted(body: impl FnOnce(&tokio::runtime::Runtime)) -> Vec<DebugValue> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    metrics::with_local_recorder(&recorder, || body(&runtime));
+    snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .filter(|(k, ..)| {
+            k.kind() == MetricKind::Counter && k.key().name() == "yadgar_wiki_seal_refused_total"
+        })
+        .map(|(.., v)| v)
+        .collect()
+}
+
+/// ADR-1703 QQ13: the seal is verified BEFORE the payload is decoded. A job
+/// whose payload does not decode AND whose seal does not verify is
+/// `SEAL_INVALID:` and counted once, never the decode's refusal.
+#[test]
+fn the_seal_is_verified_before_the_payload_is_decoded() {
+    let counted = seal_refusals_counted(|runtime| {
+        runtime.block_on(async {
+            let p = producer().await;
+            let foreign = SealKeys::from_parts((1, minted_key()), None).unwrap();
+            let refused = apply(&p, W, job(&foreign, "k1", vec![0xff, 0xff, 0xff]))
+                .await
+                .expect_err("refused");
+            assert_eq!(refused.code(), Code::InvalidArgument, "{refused:?}");
+            assert!(
+                refused
+                    .message()
+                    .starts_with("SEAL_INVALID: job seal does not verify"),
+                "{refused:?}"
+            );
+            assert_eq!(p.db.calls(), 0);
+            assert!(p.stub.calls().is_empty());
+        })
+    });
+    assert_eq!(counted, vec![DebugValue::Counter(1)]);
+}
+
+/// The caller gate runs BEFORE the seal. A foreign leaf with a bad seal is
+/// PERMISSION_DENIED and the seal counter does not rise; the control, the
+/// same bad job from `write`, is `SEAL_INVALID:` and counts one. So the
+/// counter ends at exactly 1, which also proves the recorder captured it.
+#[test]
+fn the_caller_gate_runs_before_the_seal() {
+    let counted = seal_refusals_counted(|runtime| {
+        runtime.block_on(async {
+            let p = producer().await;
+            let foreign = SealKeys::from_parts((1, minted_key()), None).unwrap();
+            let bad = job(&foreign, "k1", payload("the body", &[]));
+            let refused = apply(&p, Some(GATEWAY_CALLER), bad.clone())
+                .await
+                .expect_err("the gateway's leaf");
+            assert_eq!(refused.code(), Code::PermissionDenied, "{refused:?}");
+            assert!(
+                refused.message().starts_with("ApplyQueuedWrite admits"),
+                "{refused:?}"
+            );
+            let control = apply(&p, W, bad).await.expect_err("the control");
+            assert_eq!(control.code(), Code::InvalidArgument, "{control:?}");
+            assert!(
+                control.message().starts_with("SEAL_INVALID:"),
+                "{control:?}"
+            );
+            assert_eq!(p.db.calls(), 0);
+        })
+    });
+    assert_eq!(counted, vec![DebugValue::Counter(1)]);
+}
+
 /// The sink path is the CreateWikiPage path: while tag answers UNAVAILABLE,
 /// the apply is UNAVAILABLE and wiki-db is not called.
 #[tokio::test]

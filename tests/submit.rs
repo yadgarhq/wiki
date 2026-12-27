@@ -305,6 +305,53 @@ async fn submit_admits_the_gateway_only() {
     assert_eq!(db.calls(), 0);
 }
 
+/// The caller gate runs BEFORE the request checks: `write`'s leaf with an
+/// empty key gets the gate's PERMISSION_DENIED, not the key's
+/// INVALID_ARGUMENT, and nothing is enqueued.
+#[tokio::test]
+async fn the_caller_gate_runs_before_the_request_checks() {
+    let Producer { wiki, queue, .. } = producer().await;
+    let refused = submit(&wiki, Some(WRITE_CALLER), request("", "T", "body"))
+        .await
+        .expect_err("refused");
+    assert_eq!(refused.code(), Code::PermissionDenied, "{refused:?}");
+    assert!(
+        refused.message().starts_with("SubmitWikiPage admits"),
+        "{refused:?}"
+    );
+    assert!(queue.enqueued().is_empty());
+}
+
+/// The served route reads the caller from the handshake. Over cleartext no
+/// certificate names one, so a valid request through `service::routes` is
+/// the gate's PERMISSION_DENIED and nothing is enqueued. A trait method that
+/// passed a fixed name would queue it.
+#[tokio::test]
+async fn the_served_route_takes_the_caller_from_the_handshake() {
+    use tokio_stream::wrappers::TcpListenerStream;
+    use yadgar_wiki::pb::yadgar::wikiapi::v1::wiki_service_client::WikiServiceClient;
+    let Producer {
+        wiki, queue, db, ..
+    } = producer().await;
+    let (listener, addr) = support::fake_db::loopback().await;
+    let served = wiki.clone();
+    tokio::spawn(async move {
+        let mut server = tonic::transport::Server::builder();
+        let _ = yadgar_wiki::service::routes(&mut server, served)
+            .serve_with_incoming(TcpListenerStream::new(listener))
+            .await;
+    });
+    let mut client = WikiServiceClient::new(support::fake_db::channel(addr.port()).await);
+    let refused = client
+        .submit_wiki_page(request("k1", "T", "body"))
+        .await
+        .expect_err("no caller over cleartext");
+    assert_eq!(refused.code(), Code::PermissionDenied, "{refused:?}");
+    assert!(refused.message().contains("names no caller"), "{refused:?}");
+    assert!(queue.enqueued().is_empty());
+    assert_eq!(db.calls(), 0);
+}
+
 /// A `wiki` built with no sealing key queues nothing unsealed.
 #[tokio::test]
 async fn with_no_sealing_key_submit_is_unavailable() {

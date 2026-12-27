@@ -146,6 +146,49 @@ fn every_scope_field_is_covered() {
     }
 }
 
+/// A Scope whose `team_override` holds `teams`, inserted in the order given,
+/// into a fresh map (its own random hasher seed). Each team keeps one
+/// value, so both orders hold the same entries.
+fn scope_with_overrides(teams: &[(String, i32)]) -> common::Scope {
+    let mut map = std::collections::HashMap::new();
+    for (team, value) in teams {
+        map.insert(team.clone(), *value);
+    }
+    let mut scope = full_scope();
+    scope.owner_reads_own_record.as_mut().unwrap().team_override = map;
+    scope
+}
+
+/// The canonical Scope sorts `team_override` by team: a map's iteration
+/// order is random, so the seal must not depend on it. Nine entries in fresh
+/// maps, inserted forwards and backwards, all seal to the test's own sorted
+/// encoding, and a seal made from one verifies against the other.
+#[test]
+fn the_team_overrides_are_sealed_in_sorted_order() {
+    let id_and_key = (1, minted_key());
+    let keys = SealKeys::from_parts(id_and_key.clone(), None).unwrap();
+    let teams: Vec<(String, i32)> = (0..9)
+        .map(|i| (format!("yadgar:team:{i}"), i % 3))
+        .collect();
+    let reversed: Vec<(String, i32)> = teams.iter().rev().cloned().collect();
+    for round in 0..8 {
+        let forwards = scope_with_overrides(&teams);
+        let backwards = scope_with_overrides(&reversed);
+        assert_eq!(
+            forwards.owner_reads_own_record, backwards.owner_reads_own_record,
+            "the same entries"
+        );
+        let expected = expected_seal(id_and_key.0, &id_and_key.1, &forwards, "k1", b"p");
+        assert_eq!(keys.seal(&forwards, "k1", b"p"), expected, "round {round}");
+        assert_eq!(keys.seal(&backwards, "k1", b"p"), expected, "round {round}");
+        let sealed = keys.seal(&forwards, "k1", b"p");
+        assert!(
+            keys.verify(&sealed, &backwards, "k1", b"p"),
+            "round {round}"
+        );
+    }
+}
+
 /// QO3 (a): after a rotation, a job sealed under the previous key still
 /// verifies, new jobs are sealed under the current one, and a key id that is
 /// neither is refused.
