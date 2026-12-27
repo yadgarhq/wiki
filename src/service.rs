@@ -20,7 +20,9 @@
 //!   (`submit`) checks, scans, seals and enqueues a job through `queue`, and
 //!   `WriteSinkService.ApplyQueuedWrite` (`sink`) verifies the seal and runs
 //!   the `CreateWikiPage` path for `write`. Each admits one client leaf
-//!   (`caller`).
+//!   (`caller`);
+//! - the `write-caller` refusal (yaadgaar #1289): every `WikiService` verb
+//!   refuses `write`'s client leaf before any upstream call (`caller`).
 //!
 //! Every other answer, and every refusal `wiki-db` or `tag` makes, reaches
 //! the caller UNCHANGED, code and message (`forwarded`).
@@ -54,13 +56,14 @@ use crate::pb::yadgar::wiki::v1::wiki_db_service_client::WikiDbServiceClient;
 use crate::pb::yadgar::wikiapi::v1::wiki_service_server::WikiServiceServer;
 use crate::scan::SecretScan;
 
-/// The caller gates on the two queued-create verbs (queue QU11).
+/// The caller gates: the two queued-create verbs (queue QU11), and the
+/// `write-caller` refusal on every `WikiService` verb (yaadgaar #1289).
 mod caller;
 /// The request-only checks: key, bounds, mask, patch shape, digests.
 mod checks;
 /// `EditWikiPage`'s order, steps 2 to 8.
 mod edit;
-/// The seven `WikiService` handlers.
+/// The eight `WikiService` handlers.
 mod handlers;
 /// The keyed lookup, `RemoveWikiPage`'s order and the version token.
 mod keyed;

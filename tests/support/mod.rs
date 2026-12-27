@@ -39,6 +39,8 @@ pub mod fake_queue;
 pub mod fake_tag;
 /// Request builders every W5 test target shares.
 pub mod req;
+/// A test authority, client leaves and the real routes on a TLS listener.
+pub mod tls;
 
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::ExitStatusExt;

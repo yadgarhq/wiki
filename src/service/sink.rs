@@ -11,9 +11,9 @@
 //!    `INVALID_ARGUMENT` `SEAL_INVALID:`, counted on
 //!    `yadgar_wiki_seal_refused_total`, and nothing else runs. A `Wiki` built
 //!    with no key answers `UNAVAILABLE`, so nothing is applied unverified.
-//! 3. The payload decodes as `CreateWikiPageRequest`, else
+//! 4. The payload decodes as `CreateWikiPageRequest`, else
 //!    `INVALID_ARGUMENT`.
-//! 4. Its `scope` and `idempotency` are REPLACED by the job's, and the
+//! 5. Its `scope` and `idempotency` are REPLACED by the job's, and the
 //!    `CreateWikiPage` path runs unchanged (`Wiki::create`): the checks, the
 //!    scan, then `ResolveTags`, then wiki-db. Its status is the answer. On
 //!    success the answer is `{}` (D48).
@@ -35,6 +35,7 @@ use super::caller::{admit_only, WRITE_CALLER};
 use super::seal::{SEAL_INVALID, SEAL_REFUSED};
 use super::{observed, one, tel_scope, Wiki, SERVICE};
 use crate::pb::yadgar::common::v1::Idempotency;
+use crate::pb::yadgar::queue::v1::WriteTarget;
 use crate::pb::yadgar::queueapi::v1 as queueapi;
 use crate::pb::yadgar::queueapi::v1::write_sink_service_server::WriteSinkService;
 use crate::pb::yadgar::wikiapi::v1 as api;
@@ -66,6 +67,13 @@ impl Wiki {
                 "the write module only (queue QU11)",
                 caller,
             )?;
+            if job.target != WriteTarget::WikiCreate as i32 {
+                tracing::warn!(job_target = job.target, "refused a job for another target");
+                return Err(Status::invalid_argument(format!(
+                    "wiki applies WIKI_CREATE jobs only, and this job's target is {}",
+                    job.target
+                )));
+            }
             let Some(keys) = self.seal.as_ref() else {
                 tracing::warn!(
                     "ApplyQueuedWrite refused: no sealing key is mounted (sealKey.secretName)"

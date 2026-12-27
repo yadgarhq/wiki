@@ -7,9 +7,17 @@
 //! both, fail closed, as ADR-0972 does for iam: on an install with
 //! `clientAuth` off no call carries a name, so neither verb runs.
 //!
-//! **THE OTHER SEVEN VERBS ARE NOT GATED HERE.** They admitted every caller
-//! the NetworkPolicy admits before this stage, and QU11's criteria gate only
-//! the two new verbs.
+//! **THE OTHER SEVEN VERBS REFUSE `write`'S LEAF, AND ADMIT EVERY OTHER
+//! CALLER** (yaadgaar #1289; option (a), taken under ADR-1804). `write` must
+//! reach this port for `ApplyQueuedWrite`, and `service::routes` serves
+//! `WikiService` on the same port. So without this refusal a `write` pod
+//! could call `CreateWikiPage`, `EditWikiPage` or `RemoveWikiPage` with any
+//! `Scope`, and the seal would never run. The read verbs refuse it too,
+//! because they would leak any owner's pages. [`refuse`] runs first in each
+//! of those handlers, before any upstream call and before any state change.
+//! A call with no name, or with any other name, passes as before: an install
+//! with `clientAuth` off, or a caller that presents no certificate under
+//! `optional`, carries no name, so it needs no staged rollout.
 
 use tonic::Status;
 
@@ -58,6 +66,31 @@ pub(super) fn admit_only(
     )))
 }
 
+/// Refuse `refused` on `rpc` and admit everything else, `None` included
+/// (yaadgaar #1289). The opposite of [`admit_only`]: it closes one name out
+/// and leaves the verb open to every other caller.
+///
+/// The name is compared EXACTLY, as in [`admit_only`]. The refusal is counted
+/// on [`CALLER_REFUSED`] and logged with the verb.
+pub(super) fn refuse(
+    rpc: &'static str,
+    refused: &'static str,
+    caller: Option<&str>,
+) -> Result<(), Status> {
+    if caller != Some(refused) {
+        return Ok(());
+    }
+    metrics::counter!(CALLER_REFUSED, "rpc" => rpc, "caller" => refused).increment(1);
+    tracing::warn!(
+        rpc,
+        caller = refused,
+        "refused a call from a client certificate this verb refuses"
+    );
+    Err(Status::permission_denied(format!(
+        "{rpc} refuses the client certificate named {refused:?} (yaadgaar #1289)"
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,6 +101,23 @@ mod tests {
         for caller in [None, Some(GATEWAY_CALLER), Some("write-caller "), Some("")] {
             let refused = admit_only("R", WRITE_CALLER, "w", caller).unwrap_err();
             assert_eq!(refused.code(), tonic::Code::PermissionDenied, "{caller:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_exact_name_is_refused() {
+        let refused = refuse("R", WRITE_CALLER, Some(WRITE_CALLER)).unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::PermissionDenied);
+        assert!(refused.message().contains(WRITE_CALLER), "{refused:?}");
+        for caller in [
+            None,
+            Some(GATEWAY_CALLER),
+            Some("write-caller "),
+            Some("Write-Caller"),
+            Some("write-caller-2"),
+            Some(""),
+        ] {
+            assert!(refuse("R", WRITE_CALLER, caller).is_ok(), "{caller:?}");
         }
     }
 }
