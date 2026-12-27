@@ -4,9 +4,16 @@
 //! At submit `wiki` computes a MAC over the job's `Scope`, its idempotency
 //! key and its payload, with a key only `wiki` holds. At apply it verifies
 //! the MAC and refuses a job that fails. `write`, `queue` and `queue-db`
-//! store and pass the seal and never read it, so none of them, nor a holder of
-//! `queue-db`'s credentials, can create a page as another user: a forged or
-//! altered job fails the verify.
+//! store and pass the seal and never read it. So `queue`, `queue-db` and a
+//! holder of `queue-db`'s credentials cannot create a page as another user
+//! through the queue: a forged or altered job fails the verify.
+//!
+//! **THE SEAL DOES NOT PROTECT AGAINST `write`.** `write` reaches this port
+//! (`networkPolicy.clients`), and `service::routes` serves `WikiService` on
+//! the same port as `WriteSinkService`. The seven older `WikiService` verbs
+//! check no caller name, so a compromised `write` can call `CreateWikiPage`,
+//! `EditWikiPage` or `RemoveWikiPage` directly with any `Scope`. The
+//! write-caller gate follow-up (yaadgaar #1289) closes that.
 //!
 //! **THE LAYOUT** (QO3 (a), taken under ADR-1804): one byte of key id, then
 //! the 32-byte HMAC-SHA256. 33 bytes, inside the 1-64 the proto allows. The
