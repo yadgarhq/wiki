@@ -184,7 +184,8 @@ tag:
   # HOW LONG ONE REQUEST TO tag MAY WAIT, in whole seconds (ADR-0925 Q-C1,
   # ADR-1019). The binary has NO compiled-in default (ADR-0569); this explicit
   # default is the only place 15 lives, and `chart/values.schema.json` makes
-  # the key `required`, bounded 14..=59: dial's own range (W5).
+  # the key `required`, bounded 15..=59: dial's maximum, and a minimum above
+  # tag's own 14 s hop to tag-db (ADR-1006, yaadgaar 1442).
   #
   # 15, NOT 14 (plans/the-wiki-module.md, "Request bounds"): this hop must
   # sit above tag's own hop to tag-db (`tagDb.requestTimeoutSeconds`, 14), so

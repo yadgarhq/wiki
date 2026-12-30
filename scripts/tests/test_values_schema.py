@@ -140,8 +140,9 @@ BOOLEAN_SWITCHES = ("tls.enabled", "wikiDb.tls.enabled", "tag.tls.enabled", "que
 REQUIRED_BOUNDED_INTEGER = {
     "wikiDb.requestTimeoutSeconds": (14, 59),
     # W5: the tag hop's ceiling, the same shape and the same range (W5,
-    # "Request bounds"). Default 15, above tag's own 14 s hop to tag-db.
-    "tag.requestTimeoutSeconds": (14, 59),
+    # "Request bounds"). Minimum and default 15, above tag's own 14 s hop to
+    # tag-db (ADR-1006; yaadgaar 1442).
+    "tag.requestTimeoutSeconds": (15, 59),
     # queue QU11: the queue hop's ceiling, values 14, schema 14-59 (the queue
     # plan, "Request bounds").
     "queue.requestTimeoutSeconds": (14, 59),
