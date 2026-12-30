@@ -16,12 +16,12 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 /// The two blocks, the variable each renders, the schema's floor and the
-/// ruled default (W5): both floors 14 (dial's); wiki-db's default 14, as
-/// task's `taskDb`; tag's default 15, above tag's own 14 s hop to tag-db
-/// (ADR-1006).
+/// ruled default (W5): wiki-db's floor and default 14 (dial's floor, as
+/// task's `taskDb`); tag's floor and default 15, strictly above tag's own
+/// 14 s hop to tag-db (ADR-1006; yaadgaar 1442).
 const BLOCKS: [(&str, &str, u64, u64); 2] = [
     ("wikiDb", "WIKI_DB_REQUEST_TIMEOUT_SECONDS", 14, 14),
-    ("tag", "TAG_REQUEST_TIMEOUT_SECONDS", 14, 15),
+    ("tag", "TAG_REQUEST_TIMEOUT_SECONDS", 15, 15),
 ];
 
 /// The gateway's ceiling for its hop to wiki (`wiki.requestTimeoutSeconds`,

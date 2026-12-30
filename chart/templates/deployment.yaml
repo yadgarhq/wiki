@@ -202,7 +202,7 @@ spec:
             # THE HOP TO tag (D51): ResolveTags on a tagged write, BatchGetTags
             # on a read, ExpandTags on a find. Same shape as the wiki-db hop above, and the
             # same rules: no compiled-in default for any of these (ADR-0569).
-            # Bounded 14..=59 in `values.schema.json`; default 15, above tag's
+            # Bounded 15..=59 in `values.schema.json`; default 15, above tag's
             # own hop to tag-db (plans/the-wiki-module.md, "Request bounds").
             - name: TAG_HOST
               value: {{ .Values.tag.host | quote }}
