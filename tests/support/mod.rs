@@ -117,6 +117,12 @@ pub fn cleartext_env() -> Vec<(&'static str, &'static str)> {
         ("QUEUE_TLS_ENABLED", "0"),
         ("QUEUE_REQUEST_TIMEOUT_SECONDS", "14"),
         ("WIKI_SEAL_KEY_DIR", seal_key_dir()),
+        // W12, WO10 (f2): the forget loop, required with no default. Mark-only
+        // (`graph.enqueue` false, as `chart/ci/values.yaml` states it), at the
+        // `forgetLoop` defaults `chart/values.yaml` ships.
+        ("GRAPH_ENQUEUE", "0"),
+        ("WIKI_FORGET_LOOP_INTERVAL_SECONDS", "60"),
+        ("WIKI_FORGET_LOOP_BATCH_SIZE", "100"),
     ]
 }
 

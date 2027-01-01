@@ -261,6 +261,29 @@ sealKey: {}
 secretScan:
   deadlineMs: 1000
 
+# THE FORGET LOOP (plans/the-wiki-module.md W12 and WO10 (f2); ADR-1918,
+# yaadgaar #1505). wiki-db leaves a deleted page's forget marker unset, and its
+# tombstone sweep erases no tombstone whose marker is unset. Each tick lists at
+# most `forgetLoop.batchSize` such tombstones and records each marker.
+#
+# `graph.enqueue` says whether wiki tells graph about its writes
+# (`GRAPH_INDEX`, `GRAPH_FORGET`). NO DEFAULT, AND SCHEMA-`required`
+# (ADR-0569): each deployment states it. With `false` the loop runs
+# MARK-ONLY: it records the marker and enqueues nothing. This build has no
+# enqueue arm, so `true` refuses the boot until wiki joins graph's indexers
+# allow-list (W12, yaadgaar #1017). THE EDGE: turning it from `true` to `false`
+# marks any tombstone whose forget had failed to enqueue, with no forget ever
+# sent, and graph keeps that page's excerpt.
+graph: {}
+
+# The loop's knobs. No compiled-in default (ADR-0569); these explicit defaults
+# are the only place 60 and 100 live, and the schema makes both `required`.
+# `intervalSeconds` is 1..=3600 (ticks never overlap). `batchSize` is 1..=500,
+# wiki-db's page cap for `ListPendingForgets`.
+forgetLoop:
+  intervalSeconds: 60
+  batchSize: 100
+
 # The TRANSPORT THIS SERVICE SERVES, which is the other half of `wikiDb.tls`
 # above: that one encrypts the hop this pod DIALS, this one encrypts the hop the
 # gateway dials to reach this pod. Both halves have to exist before either is

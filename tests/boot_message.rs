@@ -397,3 +397,20 @@ fn an_unparsable_rotation_interval_prints_its_parse_reason_once() {
         "the parse reason must print exactly once: {stderr}"
     );
 }
+
+/// W12, WO10 (f2) (yaadgaar #1505): `GRAPH_ENQUEUE` unset, empty, or "1"
+/// refuses the boot naming the variable and `graph.enqueue`: the build has no
+/// enqueue arm (#1017), so only mark-only ("0") runs.
+#[test]
+fn graph_enqueue_unset_or_on_refuses_the_boot() {
+    for value in [None, Some(""), Some("1")] {
+        let mut vars = cleartext_env();
+        vars.retain(|(k, _)| *k != "GRAPH_ENQUEUE");
+        if let Some(value) = value {
+            vars.push(("GRAPH_ENQUEUE", value));
+        }
+        let line = refusal_without_mounts(&vars);
+        assert!(line.contains("GRAPH_ENQUEUE"), "{value:?}: {line}");
+        assert!(line.contains("graph.enqueue"), "{value:?}: {line}");
+    }
+}

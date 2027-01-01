@@ -231,6 +231,18 @@ spec:
             # `values.schema.json`; default 1000.
             - name: WIKI_SECRET_SCAN_DEADLINE_MS
               value: {{ .Values.secretScan.deadlineMs | int64 | quote }}
+            # THE FORGET LOOP (W12, WO10 (f2); yaadgaar #1505). No compiled-in
+            # default for any of the three (ADR-0569). `graph.enqueue` has no
+            # chart default either and is schema-`required`; this build runs
+            # only mark-only, so the binary refuses "1" (#1017). The interval
+            # is bounded 1..=3600 s and the batch 1..=500 (wiki-db's page cap)
+            # in `values.schema.json`; defaults 60 and 100.
+            - name: GRAPH_ENQUEUE
+              value: {{ ternary "1" "0" (eq (toString .Values.graph.enqueue) "true") | quote }}
+            - name: WIKI_FORGET_LOOP_INTERVAL_SECONDS
+              value: {{ .Values.forgetLoop.intervalSeconds | int64 | quote }}
+            - name: WIKI_FORGET_LOOP_BATCH_SIZE
+              value: {{ .Values.forgetLoop.batchSize | int64 | quote }}
             # STATED HERE BECAUSE THE BINARY NO LONGER CARRIES A DEFAULT
             # (ADR-0569). Both used to fall back to a compiled-in value when
             # unset; that fallback is gone, so a value it renders nowhere is a

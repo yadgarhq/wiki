@@ -17,7 +17,9 @@
 //! - the literal patch (`patch`, ADR-1669), the caller fingerprint
 //!   (`fingerprint`, ADR-1051) and the keyed replay through `LookupWrite`;
 //! - the large-page warning (`size`, ADR-1679);
-//! - recall's retrieval provider over `SearchWikiPages` (`provider`, W10).
+//! - recall's retrieval provider over `SearchWikiPages` (`provider`, W10);
+//! - the forget loop, mark-only while `graph.enqueue` is false, which records
+//!   each tombstone's forget marker in wiki-db (`forget`; W12, WO10 (f2)).
 //!
 //! Every other answer, and every refusal `wiki-db` or `tag` makes, reaches the
 //! caller unchanged.
@@ -25,6 +27,7 @@
 #![forbid(unsafe_code)]
 
 pub mod fingerprint;
+pub mod forget;
 pub mod patch;
 pub mod provider;
 pub mod rotate;

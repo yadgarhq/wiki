@@ -51,3 +51,5 @@ queue:
     enabled: true
 sealKey:
   secretName: wiki-seal-key
+graph:
+  enqueue: false

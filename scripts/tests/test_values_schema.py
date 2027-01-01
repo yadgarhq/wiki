@@ -121,8 +121,18 @@ REQUIRED_NO_DEFAULT = (
     "queue.port",
     "queue.tls.enabled",
     "sealKey.secretName",
+    # W12, WO10 (f2) (yaadgaar #1505): whether wiki enqueues graph jobs,
+    # required with no default; `chart/ci/values.yaml` states `false`
+    # (mark-only). `graph: {}` is the empty block it lives in.
+    "graph.enqueue",
 )
-BOOLEAN_SWITCHES = ("tls.enabled", "wikiDb.tls.enabled", "tag.tls.enabled", "queue.tls.enabled")
+BOOLEAN_SWITCHES = (
+    "tls.enabled",
+    "wikiDb.tls.enabled",
+    "tag.tls.enabled",
+    "queue.tls.enabled",
+    "graph.enqueue",
+)
 
 # THE TYPED, BOUNDED, REQUIRED LEAVES THAT DO SHIP A DEFAULT. Each is
 # `type: integer` with a `minimum` and `maximum`, and its parent lists it under
@@ -149,6 +159,10 @@ REQUIRED_BOUNDED_INTEGER = {
     # W5: the secret scan's own deadline in milliseconds, up to dial's longest
     # request ceiling (59 s). Default 1000 (plans/the-secret-scan-crate.md).
     "secretScan.deadlineMs": (1, 59000),
+    # W12, WO10 (f2): the forget loop's interval and batch. Defaults 60 and
+    # 100; the batch cap is wiki-db's page cap (`tests/chart_forget_loop.rs`).
+    "forgetLoop.intervalSeconds": (1, 3600),
+    "forgetLoop.batchSize": (1, 500),
     "server.limits.maxConcurrentStreams": (1, 10000),
     "server.limits.keepaliveIntervalSeconds": (2, 3600),
     "server.limits.keepaliveTimeoutSeconds": (1, 600),
@@ -291,10 +305,11 @@ def test_the_schema_closes_every_block():
 def test_the_schema_declares_exactly_the_keys_values_yaml_and_the_extras_supply():
     # REQUIRED_NO_DEFAULT keys are declared in the schema but deliberately
     # absent from `values.yaml` (ADR-0845) — see that set's own comment.
-    # `sealKey: {}` is the empty block its one required key lives in.
+    # `sealKey: {}` and `graph: {}` are the empty blocks their one required
+    # key lives in.
     assert declared_key_set(load_schema()) - set(REQUIRED_NO_DEFAULT) == supplied_key_set(
         load_values()
-    ) - {"sealKey"}
+    ) - {"sealKey", "graph"}
 
 
 def test_the_schema_declares_global_as_a_bare_open_map():
@@ -610,6 +625,7 @@ def test_client_auth_absent_is_refused_by_the_render_check_where_no_schema_runs(
         # QU11: the queue hop and the sealing key have no default either.
         "queue": {"host": "queue", "port": 50052, "tls": {"enabled": True}},
         "sealKey": {"secretName": "wiki-seal-key"},
+        "graph": {"enqueue": False},
     }
     result = helm("template", "x", str(copy), "-f", values_file(tmp_path, "ca-absent-k1", body))
     assert result.returncode != 0, result.stdout
@@ -829,6 +845,7 @@ def test_dropping_tls_required_degrades_the_bare_lint_message(tmp_path):
         "--set", "queue.host=queue",
         "--set", "queue.port=50052",
         "--set", "sealKey.secretName=wiki-seal-key",
+        "--set", "graph.enqueue=false",
     ]
 
     result = subprocess.run(
