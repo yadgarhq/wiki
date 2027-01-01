@@ -150,7 +150,7 @@ REQUIRED_BOUNDED_INTEGER = {
     # request ceiling (59 s). Default 1000 (plans/the-secret-scan-crate.md).
     "secretScan.deadlineMs": (1, 59000),
     "server.limits.maxConcurrentStreams": (1, 10000),
-    "server.limits.keepaliveIntervalSeconds": (1, 3600),
+    "server.limits.keepaliveIntervalSeconds": (2, 3600),
     "server.limits.keepaliveTimeoutSeconds": (1, 600),
     "server.limits.maxHeaderListBytes": (1024, 1048576),
     "server.limits.maxConnectionAgeSeconds": (1, 86400),
