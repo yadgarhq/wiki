@@ -357,4 +357,18 @@ impl WikiDbService for HeldHandler {
     ) -> Result<Response<db::GetWikiPageSectionResponse>, Status> {
         unused("GetWikiPageSection")
     }
+
+    async fn list_pending_forgets(
+        &self,
+        _: Request<db::ListPendingForgetsRequest>,
+    ) -> Result<Response<db::ListPendingForgetsResponse>, Status> {
+        unused("ListPendingForgets")
+    }
+
+    async fn record_forget_enqueued(
+        &self,
+        _: Request<db::RecordForgetEnqueuedRequest>,
+    ) -> Result<Response<db::RecordForgetEnqueuedResponse>, Status> {
+        unused("RecordForgetEnqueued")
+    }
 }

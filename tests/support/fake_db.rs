@@ -53,6 +53,8 @@ pub enum Seen {
     Lookup(db::LookupWriteRequest),
     Search(db::SearchWikiPagesRequest),
     Section(db::GetWikiPageSectionRequest),
+    PendingForgets(db::ListPendingForgetsRequest),
+    RecordForget(db::RecordForgetEnqueuedRequest),
 }
 
 impl Seen {
@@ -70,6 +72,8 @@ impl Seen {
             Seen::Lookup(_) => "LookupWrite",
             Seen::Search(_) => "SearchWikiPages",
             Seen::Section(_) => "GetWikiPageSection",
+            Seen::PendingForgets(_) => "ListPendingForgets",
+            Seen::RecordForget(_) => "RecordForgetEnqueued",
         }
     }
 }
@@ -93,6 +97,9 @@ struct State {
     /// What `SearchWikiPages` answers, passed through as given (W10).
     hits: Vec<db::WikiHit>,
     next: u64,
+    /// Tombstones by id: their version and whether the forget marker is set
+    /// (WO10 (f2)). `ListPendingForgets` lists those whose marker is unset.
+    tombstones: BTreeMap<String, (u64, bool)>,
     /// D9 on `CreateWikiPage` (queue QU11): a key seen before replays its
     /// page and writes nothing, as wiki-db does. Off unless a test asks.
     d9: Option<HashMap<String, db::CreateWikiPageResponse>>,
@@ -147,6 +154,30 @@ impl FakeDb {
     of_kind!(lookups, Lookup, db::LookupWriteRequest);
     of_kind!(searches, Search, db::SearchWikiPagesRequest);
     of_kind!(sections, Section, db::GetWikiPageSectionRequest);
+    of_kind!(pending_lists, PendingForgets, db::ListPendingForgetsRequest);
+    of_kind!(records, RecordForget, db::RecordForgetEnqueuedRequest);
+
+    /// Stop answering `rpc` with the status [`FakeDb::fail`] set.
+    pub fn heal(&self, rpc: &'static str) {
+        self.state().faults.remove(rpc);
+    }
+
+    /// A tombstone at `version` whose forget marker is unset (WO10 (f2)).
+    pub fn tombstone(&self, id: &str, version: u64) {
+        self.state()
+            .tombstones
+            .insert(id.to_string(), (version, false));
+    }
+
+    /// The ids of the tombstones whose forget marker is set, in id order.
+    pub fn marked(&self) -> Vec<String> {
+        self.state()
+            .tombstones
+            .iter()
+            .filter(|(_, (_, marked))| *marked)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
 
     /// Answer `rpc` (`"CreateWikiPage"`, `"UpdateWikiPage"`, ...) with this
     /// status from now on.
@@ -476,6 +507,60 @@ impl WikiDbService for FakeDb {
             anchor: req.anchor,
             content: page.content,
         }))
+    }
+
+    /// wiki-db's list (WO10 (f2)): unmarked tombstones in id order, keyset on
+    /// the token, 0 -> 50 and above 500 -> 500, as wiki-db bounds it.
+    async fn list_pending_forgets(
+        &self,
+        request: Request<db::ListPendingForgetsRequest>,
+    ) -> Result<Response<db::ListPendingForgetsResponse>, Status> {
+        self.record(Seen::PendingForgets(request.get_ref().clone()))?;
+        let req = request.into_inner();
+        let size = match req.page_size {
+            0 => 50,
+            n if n > 500 => 500,
+            n => usize::try_from(n).map_err(|_| Status::invalid_argument("page_size"))?,
+        };
+        let state = self.state();
+        let mut rest = state
+            .tombstones
+            .iter()
+            .filter(|(id, (_, marked))| !marked && id.as_str() > req.page_token.as_str())
+            .map(|(id, (version, _))| db::PendingForget {
+                id: id.clone(),
+                version: *version,
+            });
+        let pages: Vec<_> = rest.by_ref().take(size).collect();
+        let next_page_token = match (pages.last(), rest.next()) {
+            (Some(last), Some(_)) => last.id.clone(),
+            _ => String::new(),
+        };
+        Ok(Response::new(db::ListPendingForgetsResponse {
+            pages,
+            next_page_token,
+        }))
+    }
+
+    /// wiki-db's record (WO10 (f2)): sets the marker of a tombstone at that
+    /// version; a repeat is OK.
+    async fn record_forget_enqueued(
+        &self,
+        request: Request<db::RecordForgetEnqueuedRequest>,
+    ) -> Result<Response<db::RecordForgetEnqueuedResponse>, Status> {
+        self.record(Seen::RecordForget(request.get_ref().clone()))?;
+        let req = request.into_inner();
+        let mut state = self.state();
+        match state.tombstones.get_mut(&req.id) {
+            None => Err(Status::not_found("no such wiki page")),
+            Some((version, _)) if *version != req.version => {
+                Err(Status::failed_precondition("another version"))
+            }
+            Some((_, marked)) => {
+                *marked = true;
+                Ok(Response::new(db::RecordForgetEnqueuedResponse {}))
+            }
+        }
     }
 }
 

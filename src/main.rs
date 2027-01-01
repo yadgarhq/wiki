@@ -61,6 +61,7 @@
 //! Dialling or listening in cleartext instead is the silent downgrade this whole
 //! change exists to remove, so there is no path here that does it.
 
+use yadgar_wiki::forget::{self, ForgetLoop};
 use yadgar_wiki::rotate;
 use yadgar_wiki::scan::{self, SecretScan};
 use yadgar_wiki::serve;
@@ -223,6 +224,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // set so it holds the files as they were read. Required, no default.
     let producer = boot::Producer::from_env()?;
 
+    // THE FORGET LOOP (W12, WO10 (f2); yaadgaar #1505). Required, no default:
+    // `GRAPH_ENQUEUE` and the loop's interval and batch. `graph.enqueue` true
+    // refuses here, because this build has no enqueue arm (#1017).
+    let forget_loop = ForgetLoop::from_env()?;
+
     // STEP 2A OF THE ROTATION-KNOB CUT-OVER (ADR-0569, ADR-0570). The document
     // `yadgarhq/config` renders into the `shared` ConfigMap, mounted at
     // `/etc/yadgar/config/shared/shared.yaml`. There is no compiled-in default
@@ -273,6 +279,18 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         secret_scan,
     );
     let wiki = producer.attach(wiki).await?;
+
+    // Spawned once the wiki-db channel exists (lazy, ADR-0532: an absent
+    // wiki-db fails a tick, not the boot). It ticks until the process ends;
+    // a tick in flight at the drain is dropped with the runtime, and the
+    // tombstones it did not mark are listed again after the next boot.
+    tracing::info!(
+        mode = ?forget_loop.mode,
+        interval_secs = forget_loop.interval.as_secs(),
+        batch = forget_loop.batch,
+        "the forget loop runs"
+    );
+    tokio::spawn(forget::run(wiki.clone(), forget_loop));
 
     boot::serve_until_drained(server, tls, wiki, watch_inputs, schedule).await
 }
