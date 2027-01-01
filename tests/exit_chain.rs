@@ -343,4 +343,18 @@ impl WikiDbService for HeldHandler {
     ) -> Result<Response<db::LookupWriteResponse>, Status> {
         unused("LookupWrite")
     }
+
+    async fn search_wiki_pages(
+        &self,
+        _: Request<db::SearchWikiPagesRequest>,
+    ) -> Result<Response<db::SearchWikiPagesResponse>, Status> {
+        unused("SearchWikiPages")
+    }
+
+    async fn get_wiki_page_section(
+        &self,
+        _: Request<db::GetWikiPageSectionRequest>,
+    ) -> Result<Response<db::GetWikiPageSectionResponse>, Status> {
+        unused("GetWikiPageSection")
+    }
 }

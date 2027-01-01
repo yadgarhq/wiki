@@ -10,9 +10,13 @@
 # yadgar/queue/v1 and yadgar/queueapi/v1 (queue QU11): this service is a CLIENT
 # of QueueService (EnqueueWrite, for SubmitWikiPage) and SERVES WriteSinkService
 # (ApplyQueuedWrite, for write).
+#
+# yadgar/recall/v1 (W10): this service SERVES RetrievalProviderService, the
+# BM25 arm recall fans out to.
 yadgar/common/v1
 yadgar/queue/v1
 yadgar/queueapi/v1
+yadgar/recall/v1
 yadgar/tag/v1
 yadgar/tagapi/v1
 yadgar/wiki/v1

@@ -92,10 +92,17 @@ pub fn remove(id: &str, expect_version: u64, k: &str) -> api::RemoveWikiPageRequ
 }
 
 pub fn read(id: &str, version: u64) -> Request<api::ReadWikiPageRequest> {
+    read_at(id, version, "")
+}
+
+/// A read of `id` at `version` with `anchor` (W10: non-empty reads that
+/// section only).
+pub fn read_at(id: &str, version: u64, anchor: &str) -> Request<api::ReadWikiPageRequest> {
     Request::new(api::ReadWikiPageRequest {
         scope: scope(),
         id: id.into(),
         version,
+        anchor: anchor.into(),
     })
 }
 

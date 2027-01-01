@@ -77,6 +77,9 @@ impl WikiService for Wiki {
         );
         observed(call, one, async move {
             refuse_write("ReadWikiPage", caller.as_deref())?;
+            if !req.anchor.is_empty() {
+                return self.section(deadline, req).await;
+            }
             // Version 0 reads the head; any other value reads that version.
             let page = if req.version == 0 {
                 let sent = db::GetWikiPageRequest {
@@ -109,6 +112,7 @@ impl WikiService for Wiki {
                 page,
                 tag_rows: named.tag_rows,
                 warnings: named.warnings,
+                section: None,
             })
         })
         .await
@@ -288,6 +292,42 @@ impl WikiService for Wiki {
 }
 
 impl Wiki {
+    /// `ReadWikiPage` with an `anchor` (W10; ADR-1679): one
+    /// `GetWikiPageSection` on the head, whose answer is the response's
+    /// `section`. wiki-db cuts the section (W9) and refuses an anchor the page
+    /// does not have. An anchor with a non-zero `version` is refused here,
+    /// before any call (wikiapi.proto `ReadWikiPageRequest.anchor`): a section
+    /// is cut from the head only. A section carries no tags, so `tag` is not
+    /// called and `page`, `tag_rows` and `warnings` stay empty.
+    async fn section(
+        &self,
+        deadline: Deadline,
+        req: api::ReadWikiPageRequest,
+    ) -> Result<api::ReadWikiPageResponse, Status> {
+        if req.version != 0 {
+            return Err(Status::invalid_argument(
+                "anchor reads the current version: send version 0 with an anchor",
+            ));
+        }
+        let sent = db::GetWikiPageSectionRequest {
+            scope: req.scope,
+            id: req.id,
+            anchor: req.anchor,
+        };
+        let section = self
+            .db(
+                deadline,
+                "GetWikiPageSection",
+                sent,
+                |mut c, r| async move { c.get_wiki_page_section(r).await },
+            )
+            .await?;
+        Ok(api::ReadWikiPageResponse {
+            section: Some(section),
+            ..Default::default()
+        })
+    }
+
     /// The `CreateWikiPage` path (W5): the logic tier's refusals, the secret
     /// scan, `ResolveTags`, then wiki-db. `CreateWikiPage` runs it for the
     /// gateway and `ApplyQueuedWrite` for `write`, with the job's `Scope` and
