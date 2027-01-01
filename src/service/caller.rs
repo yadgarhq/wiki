@@ -72,7 +72,7 @@ pub(super) fn admit_only(
 ///
 /// The name is compared EXACTLY, as in [`admit_only`]. The refusal is counted
 /// on [`CALLER_REFUSED`] and logged with the verb.
-pub(super) fn refuse(
+pub(crate) fn refuse(
     rpc: &'static str,
     refused: &'static str,
     caller: Option<&str>,

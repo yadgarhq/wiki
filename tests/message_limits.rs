@@ -31,6 +31,7 @@ fn request_of_encoded_len(bytes: usize) -> api::ReadWikiPageRequest {
         }),
         id: String::new(),
         version: 0,
+        anchor: String::new(),
     };
     // The length prefix of `id` is a varint, so its size depends on the size
     // of the padding. Settle on the padding that gives the exact total.

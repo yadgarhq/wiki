@@ -16,7 +16,8 @@
 //!   expands its tag names with one `ExpandTags` and fails closed (ADR-1799);
 //! - the literal patch (`patch`, ADR-1669), the caller fingerprint
 //!   (`fingerprint`, ADR-1051) and the keyed replay through `LookupWrite`;
-//! - the large-page warning (`size`, ADR-1679).
+//! - the large-page warning (`size`, ADR-1679);
+//! - recall's retrieval provider over `SearchWikiPages` (`provider`, W10).
 //!
 //! Every other answer, and every refusal `wiki-db` or `tag` makes, reaches the
 //! caller unchanged.
@@ -25,6 +26,7 @@
 
 pub mod fingerprint;
 pub mod patch;
+pub mod provider;
 pub mod rotate;
 pub mod scan;
 pub mod serve;
@@ -58,6 +60,12 @@ pub mod pb {
             #[allow(clippy::doc_lazy_continuation)]
             pub mod v1 {
                 tonic::include_proto!("yadgar.queueapi.v1");
+            }
+        }
+        pub mod recall {
+            #[allow(clippy::doc_lazy_continuation)]
+            pub mod v1 {
+                tonic::include_proto!("yadgar.recall.v1");
             }
         }
         pub mod tag {

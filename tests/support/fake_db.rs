@@ -51,6 +51,8 @@ pub enum Seen {
     Versions(db::ListWikiPageVersionsRequest),
     Version(db::GetWikiPageVersionRequest),
     Lookup(db::LookupWriteRequest),
+    Search(db::SearchWikiPagesRequest),
+    Section(db::GetWikiPageSectionRequest),
 }
 
 impl Seen {
@@ -66,6 +68,8 @@ impl Seen {
             Seen::Versions(_) => "ListWikiPageVersions",
             Seen::Version(_) => "GetWikiPageVersion",
             Seen::Lookup(_) => "LookupWrite",
+            Seen::Search(_) => "SearchWikiPages",
+            Seen::Section(_) => "GetWikiPageSection",
         }
     }
 }
@@ -86,6 +90,8 @@ struct State {
     faults: HashMap<&'static str, (Code, String)>,
     /// What `ListWikiPages` answers when set, passed through as given.
     list: Option<Vec<db::WikiPageSummary>>,
+    /// What `SearchWikiPages` answers, passed through as given (W10).
+    hits: Vec<db::WikiHit>,
     next: u64,
     /// D9 on `CreateWikiPage` (queue QU11): a key seen before replays its
     /// page and writes nothing, as wiki-db does. Off unless a test asks.
@@ -139,6 +145,8 @@ impl FakeDb {
     of_kind!(lists, List, db::ListWikiPagesRequest);
     of_kind!(versions, Version, db::GetWikiPageVersionRequest);
     of_kind!(lookups, Lookup, db::LookupWriteRequest);
+    of_kind!(searches, Search, db::SearchWikiPagesRequest);
+    of_kind!(sections, Section, db::GetWikiPageSectionRequest);
 
     /// Answer `rpc` (`"CreateWikiPage"`, `"UpdateWikiPage"`, ...) with this
     /// status from now on.
@@ -194,6 +202,11 @@ impl FakeDb {
     /// Make `ListWikiPages` answer these summaries.
     pub fn list_answers(&self, summaries: Vec<db::WikiPageSummary>) {
         self.state().list = Some(summaries);
+    }
+
+    /// Make `SearchWikiPages` answer these hits, in this order (W10).
+    pub fn search_answers(&self, hits: Vec<db::WikiHit>) {
+        self.state().hits = hits;
     }
 
     fn record(&self, seen: Seen) -> Result<(), Status> {
@@ -430,6 +443,39 @@ impl WikiDbService for FakeDb {
             Some(c) => Some(c.outcome),
         };
         Ok(Response::new(db::LookupWriteResponse { outcome }))
+    }
+
+    /// The hits a test scripted, as given: the fake does no ranking.
+    async fn search_wiki_pages(
+        &self,
+        request: Request<db::SearchWikiPagesRequest>,
+    ) -> Result<Response<db::SearchWikiPagesResponse>, Status> {
+        self.record(Seen::Search(request.get_ref().clone()))?;
+        let hits = self.state().hits.clone();
+        Ok(Response::new(db::SearchWikiPagesResponse { hits }))
+    }
+
+    /// The whole stored content as the section, under the asked anchor: the
+    /// splitter is wiki-db's (W9), and `wiki` passes its answer through.
+    async fn get_wiki_page_section(
+        &self,
+        request: Request<db::GetWikiPageSectionRequest>,
+    ) -> Result<Response<db::GetWikiPageSectionResponse>, Status> {
+        self.record(Seen::Section(request.get_ref().clone()))?;
+        let req = request.into_inner();
+        let page = self
+            .state()
+            .rows
+            .get(&req.id)
+            .cloned()
+            .ok_or_else(|| Status::not_found("no such section"))?;
+        Ok(Response::new(db::GetWikiPageSectionResponse {
+            id: req.id,
+            version: version_of(&page),
+            heading_path: vec![page.title.clone()],
+            anchor: req.anchor,
+            content: page.content,
+        }))
     }
 }
 

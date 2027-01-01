@@ -16,6 +16,9 @@
 //!   (`keyed`), with `VERSION_MISMATCH:` only when wiki's own read differed
 //!   (ADR-1042 rule 10);
 //! - the large-page warning (`crate::size`, ADR-1679);
+//! - the section read (W10): `ReadWikiPage` with an `anchor` is one
+//!   `GetWikiPageSection`, and an `anchor` with a non-zero `version` is
+//!   `INVALID_ARGUMENT` before any upstream call;
 //! - the queued create (queue QU11, ADR-1701 QQ3): `SubmitWikiPage`
 //!   (`submit`) checks, scans, seals and enqueues a job through `queue`, and
 //!   `WriteSinkService.ApplyQueuedWrite` (`sink`) verifies the seal and runs
@@ -51,6 +54,7 @@ use yadgar_telemetry::observe::{Call, Outcome};
 use crate::pb::yadgar::common::v1::{Idempotency, Scope};
 use crate::pb::yadgar::queueapi::v1::queue_service_client::QueueServiceClient;
 use crate::pb::yadgar::queueapi::v1::write_sink_service_server::WriteSinkServiceServer;
+use crate::pb::yadgar::recall::v1::retrieval_provider_service_server::RetrievalProviderServiceServer;
 use crate::pb::yadgar::tagapi::v1::tag_service_client::TagServiceClient;
 use crate::pb::yadgar::wiki::v1::wiki_db_service_client::WikiDbServiceClient;
 use crate::pb::yadgar::wikiapi::v1::wiki_service_server::WikiServiceServer;
@@ -76,6 +80,7 @@ mod submit;
 /// The tag flow: resolve on a write, name on a read, expand on a find.
 mod tags;
 
+pub(crate) use caller::refuse;
 pub use caller::{CALLER_REFUSED, GATEWAY_CALLER, NO_CALLER, WRITE_CALLER};
 pub use submit::{create_fingerprint, summary, SUMMARY_CHARS, SUMMARY_PREFIX};
 
@@ -337,8 +342,9 @@ pub const MAX_DECODING_MESSAGE_BYTES: usize = 4_194_304; // ADR-0569-EXCEPTION(C
 pub const SINK_MAX_DECODING_MESSAGE_BYTES: usize = 4_194_304 + 65_536; // ADR-0569-EXCEPTION(CB): contract bound, not a knob — queue-db's payload bound plus the envelope (#1256).
 
 /// The services this binary serves, on the listener `server` binds:
-/// `WikiService` and queue's `WriteSinkService` (QU11), over the same `Wiki`
-/// and so the same channels and ceilings. The binary's boot and the tests
+/// `WikiService`, queue's `WriteSinkService` (QU11) and recall's
+/// `RetrievalProviderService` (W10), over the same `Wiki` and so the same
+/// channels and ceilings. The binary's boot and the tests
 /// both build their router here, so a test serves what the pod serves.
 pub fn routes(server: &mut Server, wiki: Wiki) -> Router {
     server
@@ -347,8 +353,14 @@ pub fn routes(server: &mut Server, wiki: Wiki) -> Router {
                 .max_decoding_message_size(MAX_DECODING_MESSAGE_BYTES),
         )
         .add_service(
-            WriteSinkServiceServer::new(wiki)
+            WriteSinkServiceServer::new(wiki.clone())
                 .max_decoding_message_size(SINK_MAX_DECODING_MESSAGE_BYTES),
+        )
+        // A `SearchRequest` is a scope, a query and recall's filters: tonic's
+        // default limit, the same as `WikiService`'s.
+        .add_service(
+            RetrievalProviderServiceServer::new(wiki)
+                .max_decoding_message_size(MAX_DECODING_MESSAGE_BYTES),
         )
 }
 
