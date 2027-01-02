@@ -52,7 +52,7 @@ yadgar-lifecycle = { git = "https://github.com/yadgarhq/lifecycle.git", tag = "v
 # src/balance.rs here; the gateway needed the identical logic and the invariant
 # is that anything every service needs is implemented once.
 yadgar-dial = { git = "https://github.com/yadgarhq/dial.git", tag = "v0.3.8" }
-yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v0.3.10", features = ["grpc"] }
+yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v0.3.11", features = ["grpc"] }
 # Every write's patch guards and the caller fingerprint are SHA-256 (W5,
 # "Edits and the patch"). Already in the lock file through yadgar-lifecycle.
 sha2 = "0.11"
@@ -95,7 +95,7 @@ tonic-prost-build = "0.14"
 # `assert_unknown_tag_proposed`. Pinned by a published tag of yadgarhq/tag
 # (ADR-0526), as W5 states. A DEV-dependency only: the binary dials `tag` over
 # the wire and never links its logic tier.
-yadgar-tag-contract = { git = "https://github.com/yadgarhq/tag.git", tag = "v0.2.8" }
+yadgar-tag-contract = { git = "https://github.com/yadgarhq/tag.git", tag = "v0.2.11" }
 # `fixtures::flagged()` and `fixtures::benign()`: the `FLAGGED` text of the W5
 # refusal tests and the lookalikes that must still be stored. The same pin as
 # the dependency above; the feature is for tests only.
