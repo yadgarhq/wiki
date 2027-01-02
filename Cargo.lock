@@ -2499,7 +2499,7 @@ dependencies = [
 [[package]]
 name = "yadgar-tag"
 version = "0.1.0"
-source = "git+https://github.com/yadgarhq/tag.git?tag=v0.2.8#a9a13b21c33385e7b92b3dc01f840d48d7e6e3c3"
+source = "git+https://github.com/yadgarhq/tag.git?tag=v0.2.10#3ceafebaf7f592973ee3389e4f9ba307ca014047"
 dependencies = [
  "http",
  "prost",
@@ -2522,7 +2522,7 @@ dependencies = [
 [[package]]
 name = "yadgar-tag-contract"
 version = "0.1.0"
-source = "git+https://github.com/yadgarhq/tag.git?tag=v0.2.8#a9a13b21c33385e7b92b3dc01f840d48d7e6e3c3"
+source = "git+https://github.com/yadgarhq/tag.git?tag=v0.2.10#3ceafebaf7f592973ee3389e4f9ba307ca014047"
 dependencies = [
  "prost",
  "thiserror",
