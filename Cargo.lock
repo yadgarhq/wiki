@@ -510,25 +510,13 @@ dependencies = [
 
 [[package]]
 name = "getrandom"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
-dependencies = [
- "cfg-if",
- "libc",
- "r-efi 5.3.0",
- "wasip2",
-]
-
-[[package]]
-name = "getrandom"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
 dependencies = [
  "cfg-if",
  "libc",
- "r-efi 6.0.0",
+ "r-efi",
  "rand_core",
 ]
 
@@ -1291,12 +1279,6 @@ dependencies = [
 
 [[package]]
 name = "r-efi"
-version = "5.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f"
-
-[[package]]
-name = "r-efi"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
@@ -2005,6 +1987,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tonic-types"
+version = "0.14.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f68be3fbf54710917e84ef13628b1ac0fdf106947d95308633c7c3560f770b6"
+dependencies = [
+ "prost",
+ "prost-types",
+ "tonic",
+]
+
+[[package]]
 name = "tower"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2214,15 +2207,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
 
 [[package]]
-name = "wasip2"
-version = "1.0.4+wasi-0.2.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b67efb37e106e55ce722a510d6b5f9c17f083e5fc79afc2badeb12cc313d9487"
-dependencies = [
- "wit-bindgen",
-]
-
-[[package]]
 name = "wasm-bindgen"
 version = "0.2.127"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2409,12 +2393,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 
 [[package]]
-name = "wit-bindgen"
-version = "0.57.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
-
-[[package]]
 name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2447,9 +2425,9 @@ checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 [[package]]
 name = "yadgar-cache"
 version = "0.0.0"
-source = "git+https://github.com/yadgarhq/cache.git?tag=v0.1.0#39fa2aed6a4fadb12ada6f4aa568eddb113d6f7c"
+source = "git+https://github.com/yadgarhq/cache.git?tag=v0.1.6#2f86a28e4ce1c39dd1d1d96b0938daf798fd4e34"
 dependencies = [
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "metrics",
  "redis",
  "rustls",
@@ -2463,7 +2441,7 @@ dependencies = [
 [[package]]
 name = "yadgar-dial"
 version = "0.1.0"
-source = "git+https://github.com/yadgarhq/dial.git?tag=v0.3.0#4828e6988a786cc0fae3bbafefe6e3be1c544315"
+source = "git+https://github.com/yadgarhq/dial.git?tag=v0.3.5#124d978175ee22beb1c0577f159b37ec5a6e9b6b"
 dependencies = [
  "metrics",
  "rustls",
@@ -2477,7 +2455,7 @@ dependencies = [
 [[package]]
 name = "yadgar-dial"
 version = "0.1.0"
-source = "git+https://github.com/yadgarhq/dial.git?tag=v0.3.1#a1e875678b3889e438cce394d0a0d03f737cb284"
+source = "git+https://github.com/yadgarhq/dial.git?tag=v0.3.8#d4c37a3626dbc480c4562aa627100e9d6139531a"
 dependencies = [
  "metrics",
  "rustls",
@@ -2486,24 +2464,6 @@ dependencies = [
  "tokio",
  "tonic",
  "tracing",
-]
-
-[[package]]
-name = "yadgar-lifecycle"
-version = "0.1.0"
-source = "git+https://github.com/yadgarhq/lifecycle.git?tag=v0.5.0#161593f62ede7c78ea53456c1e324e6f990e9632"
-dependencies = [
- "metrics",
- "rustls",
- "rustls-pki-types",
- "serde",
- "serde_norway",
- "sha2",
- "thiserror",
- "tokio",
- "tonic",
- "tracing",
- "x509-parser",
 ]
 
 [[package]]
@@ -2527,7 +2487,7 @@ dependencies = [
 [[package]]
 name = "yadgar-secret-scan"
 version = "0.0.0"
-source = "git+https://github.com/yadgarhq/secret-scan.git?tag=v0.0.5#12078faecda4a7c7eb36119ef60791dd2030a7b6"
+source = "git+https://github.com/yadgarhq/secret-scan.git?tag=v0.0.9#c5f8bfb2ebf7bfb344357a51a13f6421c85ae1af"
 dependencies = [
  "aho-corasick",
  "regex",
@@ -2539,13 +2499,14 @@ dependencies = [
 [[package]]
 name = "yadgar-tag"
 version = "0.1.0"
-source = "git+https://github.com/yadgarhq/tag.git?tag=v0.1.4#c029ca05cbf0684141ee8b3ffc94a6762dace220"
+source = "git+https://github.com/yadgarhq/tag.git?tag=v0.2.8#a9a13b21c33385e7b92b3dc01f840d48d7e6e3c3"
 dependencies = [
  "http",
  "prost",
  "prost-types",
  "thiserror",
  "tokio",
+ "tokio-stream",
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
@@ -2553,15 +2514,15 @@ dependencies = [
  "tracing-subscriber",
  "unicode-normalization",
  "yadgar-cache",
- "yadgar-dial 0.1.0 (git+https://github.com/yadgarhq/dial.git?tag=v0.3.0)",
- "yadgar-lifecycle 0.1.0 (git+https://github.com/yadgarhq/lifecycle.git?tag=v0.5.0)",
- "yadgar-telemetry",
+ "yadgar-dial 0.1.0 (git+https://github.com/yadgarhq/dial.git?tag=v0.3.5)",
+ "yadgar-lifecycle",
+ "yadgar-telemetry 0.1.0 (git+https://github.com/yadgarhq/telemetry.git?tag=v0.3.6)",
 ]
 
 [[package]]
 name = "yadgar-tag-contract"
 version = "0.1.0"
-source = "git+https://github.com/yadgarhq/tag.git?tag=v0.1.4#c029ca05cbf0684141ee8b3ffc94a6762dace220"
+source = "git+https://github.com/yadgarhq/tag.git?tag=v0.2.8#a9a13b21c33385e7b92b3dc01f840d48d7e6e3c3"
 dependencies = [
  "prost",
  "thiserror",
@@ -2575,7 +2536,25 @@ dependencies = [
 [[package]]
 name = "yadgar-telemetry"
 version = "0.1.0"
-source = "git+https://github.com/yadgarhq/telemetry.git?tag=v0.3.0#bcb98844340e076e14e3836e0e380f93ea427dd7"
+source = "git+https://github.com/yadgarhq/telemetry.git?tag=v0.3.10#b0efc7fd52d1e4254c483afeac519af89ec9317f"
+dependencies = [
+ "metrics",
+ "metrics-exporter-prometheus",
+ "prost",
+ "prost-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tonic",
+ "tonic-prost-build",
+ "tonic-types",
+ "tracing",
+]
+
+[[package]]
+name = "yadgar-telemetry"
+version = "0.1.0"
+source = "git+https://github.com/yadgarhq/telemetry.git?tag=v0.3.6#7cf0b844abb04a8ad7fbf4fb36e9b1a6af58ec5e"
 dependencies = [
  "metrics",
  "metrics-exporter-prometheus",
@@ -2610,11 +2589,11 @@ dependencies = [
  "tonic-prost-build",
  "tracing",
  "tracing-subscriber",
- "yadgar-dial 0.1.0 (git+https://github.com/yadgarhq/dial.git?tag=v0.3.1)",
- "yadgar-lifecycle 0.1.0 (git+https://github.com/yadgarhq/lifecycle.git?tag=v0.5.9)",
+ "yadgar-dial 0.1.0 (git+https://github.com/yadgarhq/dial.git?tag=v0.3.8)",
+ "yadgar-lifecycle",
  "yadgar-secret-scan",
  "yadgar-tag-contract",
- "yadgar-telemetry",
+ "yadgar-telemetry 0.1.0 (git+https://github.com/yadgarhq/telemetry.git?tag=v0.3.10)",
 ]
 
 [[package]]
