@@ -123,7 +123,8 @@ REQUIRED_NO_DEFAULT = (
     "sealKey.secretName",
     # W12, WO10 (f2) (yaadgaar #1505): whether wiki enqueues graph jobs,
     # required with no default; `chart/ci/values.yaml` states `false`
-    # (mark-only). `graph: {}` is the empty block it lives in.
+    # (mark-only). `graph:` holds it as a null leaf, a block the
+    # chart-required-defaults scan reads (a `{}` flow mapping it cannot judge).
     "graph.enqueue",
 )
 BOOLEAN_SWITCHES = (
@@ -305,11 +306,12 @@ def test_the_schema_closes_every_block():
 def test_the_schema_declares_exactly_the_keys_values_yaml_and_the_extras_supply():
     # REQUIRED_NO_DEFAULT keys are declared in the schema but deliberately
     # absent from `values.yaml` (ADR-0845) — see that set's own comment.
-    # `sealKey: {}` and `graph: {}` are the empty blocks their one required
-    # key lives in.
+    # `sealKey.secretName` and `graph.enqueue` are the null leaves of the two
+    # blocks their one required key lives in (they are in REQUIRED_NO_DEFAULT,
+    # so both sides drop them).
     assert declared_key_set(load_schema()) - set(REQUIRED_NO_DEFAULT) == supplied_key_set(
         load_values()
-    ) - {"sealKey", "graph"}
+    ) - {"sealKey.secretName", "graph.enqueue"}
 
 
 def test_the_schema_declares_global_as_a_bare_open_map():
@@ -395,6 +397,9 @@ def test_every_required_no_default_key_has_no_default_in_values_yaml():
                 present = False
                 break
             node = node[step]
+        # A null leaf is unset: `sealKey:` / `  secretName:` is how the
+        # chart-required-defaults scan reads "no default" in a block.
+        present = present and node is not None
         assert not present, (
             f"{path} is in REQUIRED_NO_DEFAULT but values.yaml sets it — "
             "ADR-0845 asks for no default, not merely an unenforced one"
@@ -1067,7 +1072,8 @@ def test_the_seal_key_and_the_queue_hop_are_required_with_no_default():
     assert sorted(queue["required"]) == ["host", "port", "requestTimeoutSeconds"]
     assert queue["properties"]["tls"]["required"] == ["enabled"]
     values = load_values()
-    assert values["sealKey"] == {}, "no default sealing Secret"
+    assert values["sealKey"] == {"secretName": None}, "no default sealing Secret"
+    assert values["graph"] == {"enqueue": None}, "no default for graph.enqueue"
     assert "host" not in values["queue"] and "port" not in values["queue"]
     assert "enabled" not in values["queue"]["tls"]
 
