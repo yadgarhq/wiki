@@ -27,8 +27,8 @@ fn graph_enqueue_is_a_required_boolean_with_no_default() {
     assert_eq!(block["properties"]["enqueue"], json!({"type": "boolean"}));
     let values = read("chart/values.yaml");
     assert!(
-        values.contains("\ngraph: {}\n"),
-        "no default for graph.enqueue"
+        values.contains("\ngraph:\n  enqueue:\n"),
+        "graph.enqueue is a null leaf: no default, and a block the chart-required-defaults scan reads"
     );
     let ci = read("chart/ci/values.yaml");
     assert!(

@@ -244,7 +244,11 @@ queue:
 # sealed under `previous` still verify.
 #
 # NO DEFAULT, AND SCHEMA-`required`: the binary refuses to boot without a key.
-sealKey: {}
+# `secretName` is a null leaf, not `sealKey: {}`: the chart-required-defaults
+# scan reads a block with a null leaf as unset and cannot read a `{}` flow
+# mapping. Null and absent render alike (measured on helm 4.3.3).
+sealKey:
+  secretName:
 
 # THE SECRET SCAN ON EVERY WRITE (W5; plans/the-secret-scan-crate.md). The
 # scan's own time budget, in whole milliseconds, rendered as
@@ -274,7 +278,9 @@ secretScan:
 # allow-list (W12, yaadgaar #1017). THE EDGE: turning it from `true` to `false`
 # marks any tombstone whose forget had failed to enqueue, with no forget ever
 # sent, and graph keeps that page's excerpt.
-graph: {}
+# `enqueue` is a null leaf, not `graph: {}`, for the reason given at `sealKey`.
+graph:
+  enqueue:
 
 # The loop's knobs. No compiled-in default (ADR-0569); these explicit defaults
 # are the only place 60 and 100 live, and the schema makes both `required`.
