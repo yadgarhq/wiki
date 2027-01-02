@@ -29,11 +29,15 @@
 //! the rule on its own side as well: of two hits with the same page id it
 //! keeps the higher-scored one, whole, in the place of the first.
 //!
-//! **THE ONE REFUSAL TURNED INTO AN ANSWER.** wiki-db answering
-//! `DEADLINE_EXCEEDED`, or the bound cutting the call, is OK with no
-//! candidates and `partial = true`: recall wants partial results, not a
-//! failure (recall.proto `SearchResponse.partial`). Every other refusal
-//! reaches the caller unchanged; an unreachable wiki-db is `UNAVAILABLE`. A
+//! **THE ONE REFUSAL TURNED INTO AN ANSWER** (ADR-1919 (2)). wiki-db
+//! answering `DEADLINE_EXCEEDED`, or wiki's own wiki-db ceiling cutting the
+//! call, is OK with no candidates and `partial = true`: recall wants partial
+//! results, not a failure (recall.proto `SearchResponse.partial`). A cut by
+//! the CALLER's own deadline (its `grpc-timeout` was the smaller bound), and
+//! dial's refusal to send when no more than its margin is left, pass through
+//! as `DEADLINE_EXCEEDED`: recall counts that status at its bound as the
+//! bound (recall step 7). Every other refusal reaches the caller unchanged;
+//! an unreachable wiki-db is `UNAVAILABLE`. A
 //! partial answer stays outcome `OK` on `yadgar_calls_total` (ADR-0558). It
 //! logs at WARN and counts on [`PARTIAL`].
 
@@ -48,7 +52,7 @@ use yadgar_telemetry::pb::yadgar::telemetry::v1::Kind;
 use crate::pb::yadgar::recall::v1::retrieval_provider_service_server::RetrievalProviderService;
 use crate::pb::yadgar::recall::v1::{Candidate, ScoreKind, SearchRequest, SearchResponse};
 use crate::pb::yadgar::wiki::v1 as db;
-use crate::service::{observed, refuse, tel_scope, Wiki, SERVICE, WRITE_CALLER};
+use crate::service::{observed, refuse, tel_scope, Failed, Wiki, SERVICE, WRITE_CALLER};
 
 /// The name every candidate carries in `Candidate.provider`, and the one
 /// recall registers this provider under.
@@ -123,7 +127,7 @@ impl RetrievalProviderService for Wiki {
             refuse("Search", WRITE_CALLER, caller.as_deref())?;
             let sent = search_wiki_pages(req);
             let answer = self
-                .db(deadline, "SearchWikiPages", sent, |mut c, r| async move {
+                .db_classified(deadline, "SearchWikiPages", sent, |mut c, r| async move {
                     c.search_wiki_pages(r).await
                 })
                 .await;
@@ -135,7 +139,15 @@ impl RetrievalProviderService for Wiki {
                         .collect(),
                     partial: false,
                 }),
-                Err(status) if status.code() == Code::DeadlineExceeded => {
+                Err(Failed::CeilingCut(_)) => {
+                    tracing::warn!("wiki-db ran past its ceiling; answering partial");
+                    metrics::counter!(PARTIAL).increment(1);
+                    Ok(SearchResponse {
+                        candidates: Vec::new(),
+                        partial: true,
+                    })
+                }
+                Err(Failed::Answered(status)) if status.code() == Code::DeadlineExceeded => {
                     tracing::warn!("wiki-db ran out of time; answering partial");
                     metrics::counter!(PARTIAL).increment(1);
                     Ok(SearchResponse {
@@ -143,7 +155,7 @@ impl RetrievalProviderService for Wiki {
                         partial: true,
                     })
                 }
-                Err(status) => Err(status),
+                Err(failed) => Err(failed.into_status()),
             }
         })
         .await

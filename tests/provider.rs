@@ -7,7 +7,9 @@
 
 mod support;
 
-use support::fake_db::{channel, loopback, port_of, rig, secret_scan, Rig, CEILING};
+use std::time::Duration;
+
+use support::fake_db::{channel, loopback, port_of, rig, secret_scan, serve, FakeDb, Rig, CEILING};
 use support::req;
 use support::tls::{pki, serve_tls, SERVED_NAME};
 use tokio_stream::wrappers::TcpListenerStream;
@@ -220,6 +222,128 @@ async fn a_wiki_db_deadline_is_a_partial_answer() {
         .expect("a deadline is an answer, not a failure")
         .into_inner();
 
+    assert!(answer.partial);
+    assert!(answer.candidates.is_empty());
+}
+
+/// A `Wiki` over `db` whose wiki-db ceiling is `ceiling`, and the tag stub it
+/// points at. The caller keeps the stub alive for the test's length.
+async fn wiki_with_ceiling(db: &FakeDb, ceiling: Duration) -> (Wiki, yadgar_tag_contract::Stub) {
+    let stub = yadgar_tag_contract::Stub::start()
+        .await
+        .expect("the tag stub starts");
+    let addr = serve(db.clone()).await;
+    let wiki = Wiki::new(
+        channel(addr.port()).await,
+        ceiling,
+        channel(port_of(&stub.endpoint())).await,
+        CEILING,
+        secret_scan(),
+    );
+    (wiki, stub)
+}
+
+/// ADR-1919 (2) (yaadgaar 1163): wiki-db too slow and the CALLER's deadline
+/// (300 ms) smaller than the ceiling (14 s): the caller's own deadline cut the
+/// call, so `Search` passes the cut through as `DEADLINE_EXCEEDED`, not a
+/// partial answer.
+#[tokio::test]
+async fn a_cut_by_the_callers_deadline_passes_through_as_deadline_exceeded() {
+    let db = FakeDb::default();
+    db.hold_searches();
+    let (wiki, _stub) = wiki_with_ceiling(&db, CEILING).await;
+    let mut request = Request::new(borrow());
+    request.set_timeout(Duration::from_millis(300));
+
+    let refused = wiki
+        .search(request)
+        .await
+        .expect_err("the caller's own deadline cut the call");
+
+    assert_eq!(db.searches().len(), 1, "the call reached wiki-db");
+    assert_eq!(refused.code(), Code::DeadlineExceeded, "{refused:?}");
+}
+
+/// ADR-1919 (2): less than dial's margin left (30 ms < 50 ms): dial refuses
+/// before the call, and `Search` passes that through as `DEADLINE_EXCEEDED`.
+/// wiki-db is never called.
+#[tokio::test]
+async fn dials_refusal_below_the_margin_passes_through_as_deadline_exceeded() {
+    let Rig { wiki, db, .. } = rig().await;
+    let mut request = Request::new(borrow());
+    request.set_timeout(Duration::from_millis(30));
+
+    let refused = wiki
+        .search(request)
+        .await
+        .expect_err("no time is left for wiki-db");
+
+    assert!(db.searches().is_empty(), "wiki-db was not called");
+    assert_eq!(refused.code(), Code::DeadlineExceeded, "{refused:?}");
+}
+
+/// ADR-1919 (2): wiki-db ANSWERED `DEADLINE_EXCEEDED` under a caller deadline
+/// smaller than the ceiling. That is an upstream answer, not a cut by the
+/// caller's deadline, so the answer stays OK, empty and partial.
+#[tokio::test]
+async fn a_wiki_db_deadline_under_a_callers_deadline_is_still_partial() {
+    let Rig { wiki, db, .. } = rig().await;
+    db.fail(
+        "SearchWikiPages",
+        Code::DeadlineExceeded,
+        "statement timeout",
+    );
+    let mut request = Request::new(borrow());
+    request.set_timeout(Duration::from_secs(2));
+
+    let answer = wiki
+        .search(request)
+        .await
+        .expect("an upstream DEADLINE_EXCEEDED is a partial answer")
+        .into_inner();
+
+    assert!(answer.partial);
+    assert!(answer.candidates.is_empty());
+}
+
+/// ADR-1919 (2): wiki-db too slow and NO caller deadline: the ceiling (300 ms)
+/// cuts the call, and `Search` returns OK with no candidates and
+/// `partial = true`.
+#[tokio::test]
+async fn a_ceiling_cut_is_a_partial_empty_answer() {
+    let db = FakeDb::default();
+    db.hold_searches();
+    let (wiki, _stub) = wiki_with_ceiling(&db, Duration::from_millis(300)).await;
+
+    let answer = wiki
+        .search(Request::new(borrow()))
+        .await
+        .expect("a ceiling cut is not a failure")
+        .into_inner();
+
+    assert_eq!(db.searches().len(), 1, "the call reached wiki-db");
+    assert!(answer.partial);
+    assert!(answer.candidates.is_empty());
+}
+
+/// ADR-1919 (2): the ceiling (300 ms) smaller than the caller's deadline
+/// (5 s): wiki's own ceiling cut the call, so the answer stays OK, empty and
+/// partial even though the caller set a deadline.
+#[tokio::test]
+async fn a_ceiling_cut_under_a_longer_callers_deadline_is_partial() {
+    let db = FakeDb::default();
+    db.hold_searches();
+    let (wiki, _stub) = wiki_with_ceiling(&db, Duration::from_millis(300)).await;
+    let mut request = Request::new(borrow());
+    request.set_timeout(Duration::from_secs(5));
+
+    let answer = wiki
+        .search(request)
+        .await
+        .expect("a ceiling cut is not a failure")
+        .into_inner();
+
+    assert_eq!(db.searches().len(), 1, "the call reached wiki-db");
     assert!(answer.partial);
     assert!(answer.candidates.is_empty());
 }

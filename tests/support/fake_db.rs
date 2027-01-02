@@ -96,6 +96,8 @@ struct State {
     list: Option<Vec<db::WikiPageSummary>>,
     /// What `SearchWikiPages` answers, passed through as given (W10).
     hits: Vec<db::WikiHit>,
+    /// When set, `SearchWikiPages` records the request and then never answers.
+    hold_search: bool,
     next: u64,
     /// Tombstones by id: their version and whether the forget marker is set
     /// (WO10 (f2)). `ListPendingForgets` lists those whose marker is unset.
@@ -238,6 +240,12 @@ impl FakeDb {
     /// Make `SearchWikiPages` answer these hits, in this order (W10).
     pub fn search_answers(&self, hits: Vec<db::WikiHit>) {
         self.state().hits = hits;
+    }
+
+    /// Make `SearchWikiPages` hold: it records the request and never answers,
+    /// so only a bound (the caller's deadline or the ceiling) ends the call.
+    pub fn hold_searches(&self) {
+        self.state().hold_search = true;
     }
 
     fn record(&self, seen: Seen) -> Result<(), Status> {
@@ -482,6 +490,9 @@ impl WikiDbService for FakeDb {
         request: Request<db::SearchWikiPagesRequest>,
     ) -> Result<Response<db::SearchWikiPagesResponse>, Status> {
         self.record(Seen::Search(request.get_ref().clone()))?;
+        if self.state().hold_search {
+            std::future::pending::<()>().await;
+        }
         let hits = self.state().hits.clone();
         Ok(Response::new(db::SearchWikiPagesResponse { hits }))
     }

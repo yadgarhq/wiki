@@ -146,7 +146,13 @@ impl Hop {
     /// and the chart key, so an operator sees which ceiling fired. An
     /// upstream that ANSWERS `UNAVAILABLE` is not a cut and passes through as
     /// `UNAVAILABLE` (`forwarded`).
-    fn cut(self, status: Status, rpc: &'static str, bound: Duration, ceiling: Duration) -> Status {
+    ///
+    /// The caller's deadline cut the call when it was the smaller bound:
+    /// `bound < ceiling`. That covers dial's refusal before the call when no
+    /// more than [`yadgar_dial::DEADLINE_MARGIN`] was left (a zero bound).
+    /// The two cuts come back apart ([`Failed`]) because the retrieval
+    /// provider answers them differently (ADR-1919 (2)).
+    fn cut(self, status: Status, rpc: &'static str, bound: Duration, ceiling: Duration) -> Failed {
         if bound < ceiling {
             tracing::info!(
                 rpc,
@@ -154,7 +160,7 @@ impl Hop {
                 ?bound,
                 "the caller's deadline cut the call"
             );
-            return status;
+            return Failed::CallerCut(status);
         }
         tracing::warn!(
             rpc,
@@ -162,11 +168,36 @@ impl Hop {
             ?ceiling,
             "no answer within the request ceiling"
         );
-        Status::deadline_exceeded(format!(
+        Failed::CeilingCut(Status::deadline_exceeded(format!(
             "{} did not answer within {}",
             self.name(),
             self.chart_key()
-        ))
+        )))
+    }
+}
+
+/// Why a bounded call gave no answer (ADR-1919 (2)). Every caller but the
+/// retrieval provider takes the status alone ([`Failed::into_status`]).
+#[derive(Debug)]
+pub(crate) enum Failed {
+    /// The caller's own deadline cut the call, or left no time to send it:
+    /// dial's `DEADLINE_EXCEEDED`, unchanged.
+    CallerCut(Status),
+    /// This hop's own ceiling cut the call: `DEADLINE_EXCEEDED` naming the hop
+    /// and its chart key.
+    CeilingCut(Status),
+    /// The upstream, or the transport to it, answered this status.
+    Answered(Status),
+}
+
+impl Failed {
+    /// The status the caller gets.
+    pub(crate) fn into_status(self) -> Status {
+        match self {
+            Failed::CallerCut(status) | Failed::CeilingCut(status) | Failed::Answered(status) => {
+                status
+            }
+        }
     }
 }
 
@@ -219,6 +250,24 @@ impl Bound {
         F: FnOnce(C, Request<Q>) -> Fut,
         Fut: Future<Output = Result<Response<R>, Status>>,
     {
+        self.send_classified(rpc, client, request, send)
+            .await
+            .map_err(Failed::into_status)
+    }
+
+    /// [`Bound::send`], telling a cut by the caller's deadline from a cut by
+    /// this hop's ceiling and from an answered refusal.
+    async fn send_classified<C, Q, R, F, Fut>(
+        self,
+        rpc: &'static str,
+        client: C,
+        request: Q,
+        send: F,
+    ) -> Result<R, Failed>
+    where
+        F: FnOnce(C, Request<Q>) -> Fut,
+        Fut: Future<Output = Result<Response<R>, Status>>,
+    {
         let bound = self.deadline.bound(self.ceiling);
         let started = Instant::now();
         match self
@@ -230,7 +279,7 @@ impl Bound {
             Err(status) if cut(&status, started, bound) => {
                 Err(self.hop.cut(status, rpc, bound, self.ceiling))
             }
-            Err(status) => Err(forwarded(status, self.hop, rpc)),
+            Err(status) => Err(Failed::Answered(forwarded(status, self.hop, rpc))),
         }
     }
 }
@@ -290,12 +339,32 @@ impl Wiki {
         F: FnOnce(WikiDbServiceClient<Channel>, Request<Q>) -> Fut,
         Fut: Future<Output = Result<Response<R>, Status>>,
     {
+        self.db_classified(deadline, rpc, request, send)
+            .await
+            .map_err(Failed::into_status)
+    }
+
+    /// [`Wiki::db`], telling the two cuts and an answered refusal apart
+    /// ([`Failed`]), for the retrieval provider (ADR-1919 (2)).
+    pub(crate) async fn db_classified<Q, R, F, Fut>(
+        &self,
+        deadline: Deadline,
+        rpc: &'static str,
+        request: Q,
+        send: F,
+    ) -> Result<R, Failed>
+    where
+        F: FnOnce(WikiDbServiceClient<Channel>, Request<Q>) -> Fut,
+        Fut: Future<Output = Result<Response<R>, Status>>,
+    {
         let bound = Bound {
             hop: Hop::WikiDb,
             ceiling: self.db_ceiling,
             deadline,
         };
-        bound.send(rpc, self.db.clone(), request, send).await
+        bound
+            .send_classified(rpc, self.db.clone(), request, send)
+            .await
     }
 
     /// Send one request to `tag`.
